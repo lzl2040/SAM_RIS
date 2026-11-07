@@ -40,6 +40,8 @@ def options(argv):
     parser.add_argument("--blip2_path", default=os.environ.get("BLIP2_PATH"))
     parser.add_argument("--device", default="0")
     parser.add_argument("--amp", action="store_true", help="Optional AMP, identical for all four models.")
+    parser.add_argument("--no_render", action="store_true",
+                        help="Save all predictions and metrics without large candidate-set figures.")
     args = parser.parse_args(argv)
     if args.samples < 1:
         parser.error("--samples must be positive")
@@ -313,7 +315,8 @@ def main():
     report = {"protocol": protocol, "qualitative_subset_metrics": summary,
               "not_full_dataset_metrics": True, "per_sample": results}
     (cli.output / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-    render_comparisons(cli.output, samples, results)
+    if not cli.no_render:
+        render_comparisons(cli.output, samples, results)
     logger.info("Comparison saved to %s; subset metrics: %s", cli.output, summary)
 
 

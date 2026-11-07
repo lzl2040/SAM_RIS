@@ -139,6 +139,24 @@ RefCOCO+ 用 `--dataset refcoco+`，RefCOCOg 默认 UMD，亦可显式 `--split_
 不同 epoch 的 best checkpoint 会告警：此时比较的是所选模型，不能声称完成了
 相同轮数；若要等轮数比较，应先提供对应 checkpoint，使用 `--checkpoint_name` 指定。
 
+如需为论文选择 full 改善明显的**成功案例**，先生成独立的候选集
+（如上述命令改为 `--samples 100 --no_render`，另设新输出目录），再运行：
+
+```bash
+python select_ablation_examples.py \
+    --report ../ablation_visualizations/refcoco_val_candidates100_seed20261107/results.json \
+    --output ../ablation_visualizations/refcoco_val_full_advantage5pp \
+    --min_gap 0.05 --top 6
+```
+
+差距定义为 `full IoU - max(baseline, mma_only, tmfm_only IoU)`，0.05 是
+**5 个百分点**而非相对提升 5%。按差距从大到小选择，无符合样本则明确退出；
+不修改预测，不在无符合样本时偷偷降低门槛。保留完整候选集（包括失败案例），
+所选目录记录候选来源、样本数、阈值和实际差距。
+图注必须注明这是按 full 优势选择的定性成功案例，不是随机代表性样本，
+也不能用所选样本的均值证明总体性能最好；定量结论仍用全评估集，
+建议同时展示失败案例或保留原随机样本图。
+
 full epoch, epoch=40, img_size=480, sam2-large, all data, test on refcoco val
 ## Components Study
 | Epoch | mIoU | oIoU | P@0.5 | P@0.6 | P@0.7 | P@0.8 | P@0.9 |

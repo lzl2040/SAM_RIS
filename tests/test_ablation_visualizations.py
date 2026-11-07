@@ -1,8 +1,10 @@
 import importlib.util
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
@@ -12,9 +14,28 @@ ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("visualize_ablations", ROOT / "visualize_ablations.py")
 visuals = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(visuals)
+spec = importlib.util.spec_from_file_location("select_ablation_examples", ROOT / "select_ablation_examples.py")
+selection = importlib.util.module_from_spec(spec)
+with patch.dict(sys.modules, {"visualize_ablations": visuals}):
+    spec.loader.exec_module(selection)
 
 
 class VisualizationTests(unittest.TestCase):
+    def test_full_advantage_is_measured_against_strongest_other_and_sorted(self):
+        samples = [{"ref_id": i, "caption_index": 0, "caption": str(i)} for i in range(3)]
+        report = {"protocol": {"samples": samples}, "per_sample": {}}
+        for mode, ious in {"baseline": [.1, .2, .2], "mma_only": [.9, .3, .3],
+                           "tmfm_only": [.3, .4, .4], "full": [.8, .46, .7]}.items():
+            report["per_sample"][mode] = [dict(sample, IoU=iou) for sample, iou in zip(samples, ious)]
+        ranked = selection.rank_examples(report, .05)
+        self.assertEqual([row["ref_id"] for row in ranked], [2, 1])
+        self.assertAlmostEqual(ranked[0]["gap"], .3)
+        self.assertEqual(ranked[0]["strongest_other"], "tmfm_only")
+        self.assertEqual(selection.rank_examples(report, .4), [])
+        report["per_sample"]["baseline"][0]["caption"] = "different"
+        with self.assertRaisesRegex(ValueError, "pairing differs"):
+            selection.rank_examples(report, .05)
+
     def test_checkpoint_discovery_and_matched_training_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
