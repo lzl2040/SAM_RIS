@@ -104,6 +104,41 @@ checkpoint 保存实验设置，配置不同或缺少设置的旧文件不能用
 `--controlled_visuals` 导出的是最终预测概率图，不是 MMA attention。
 无 MMA 的模型没有 MMA attention；比较图像特征响应与预测响应时应明确区分。
 
+### 四配置可比空间响应图
+
+`visualize_ablations.py` 从四个任务目录各取一个 `ris_sam_model_best_oiou.pth`，
+检查模块开关和训练设置，再在推理前固定随机抽取图像及每张图的一条表达式。
+不以 full 的优势挑样本，不调整其他模型的预测，不保证每个样本 full 都更好。
+
+```bash
+export PRETRAIN_WEIGHT_ROOT=/data2/lizuolei/weights/pretrained
+export BERT_MODEL_PATH="$PRETRAIN_WEIGHT_ROOT/_dependencies/google-bert--bert-base-uncased"
+export EVA_VIT_PATH="$PRETRAIN_WEIGHT_ROOT/eva_vit_g.pth"
+python visualize_ablations.py \
+    --weights_root /data2/lizuolei/weights/mm_sam_weights \
+    --refer_data_root /data2/lizuolei/data/coco \
+    --output ../ablation_visualizations/refcoco_val_seed20261107 \
+    --dataset refcoco --split val --samples 12 --sample_seed 20261107
+```
+
+输出目录必须是新目录。生成 `overview.png/pdf`（所有样本统一排列）、
+`comparisons.pdf`（每页一个样本）、逐样本 `comparison.png`、原图与 GT，
+以及每个配置的原始 float32 `probability.npy`、概率 PNG 和二值 mask。
+`samples.json` 保存样本、表达式、checkpoint 路径/epoch、训练配置和绘图协议；
+`results.json` 保存各样本 IoU 与子集 mIoU/oIoU，不能将子集指标当成全数据集结果。
+复现指定样本可传 `--sample_manifest /previous/output/samples.json`，
+新输出目录仍需不同；样本划分、图像 ID 和表达式会再次核对。
+RefCOCO+ 用 `--dataset refcoco+`，RefCOCOg 默认 UMD，亦可显式 `--split_by umd`。
+
+空间响应定义与当前验证一致：低分辨率 mask logits 转 FP32，经 bilinear
+插值恢复原图尺寸（`align_corners=False`），再 sigmoid，mask 阈值为 `>0.5`。
+所有样本/配置使用固定 `[0,1]` viridis 色标，叠加系数 0.45，无逐图 min-max
+归一化，无 head/token 聚合。它是 **输出概率响应，不是内部 attention**；
+不能据此单独声称证明了逐层图文对齐机制。默认关闭 AMP，`--amp` 对四组统一启用。
+保留现有验证的 SAM2 stability-based multimask fallback，并在协议中记录。
+不同 epoch 的 best checkpoint 会告警：此时比较的是所选模型，不能声称完成了
+相同轮数；若要等轮数比较，应先提供对应 checkpoint，使用 `--checkpoint_name` 指定。
+
 full epoch, epoch=40, img_size=480, sam2-large, all data, test on refcoco val
 ## Components Study
 | Epoch | mIoU | oIoU | P@0.5 | P@0.6 | P@0.7 | P@0.8 | P@0.9 |
