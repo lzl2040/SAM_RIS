@@ -364,6 +364,21 @@ class ControlledAblationTests(unittest.TestCase):
                 namespace["test_best_medical_checkpoint"](
                     model, args, None, None, "cpu", Mock(), directory)
 
+    def test_medical_inference_ignores_unused_split_by_but_training_remains_strict(self):
+        namespace = load_definitions(
+            "train_with_val.py", ["check_checkpoint_config"], {})
+        check = namespace["check_checkpoint_config"]
+        for dataset in ("qata", "mosmed", "refcocog"):
+            model = SimpleNamespace(experiment_config={"dataset": dataset, "splitBy": "unc"})
+            checkpoint = {"experiment_config": {"dataset": dataset, "splitBy": "umd"}}
+            if dataset in ("qata", "mosmed"):
+                check(checkpoint, model, inference=True)
+            else:
+                with self.assertRaisesRegex(ValueError, "splitBy"):
+                    check(checkpoint, model, inference=True)
+            with self.assertRaisesRegex(ValueError, "splitBy"):
+                check(checkpoint, model)
+
     def test_test_only_does_not_restore_training_state(self):
         tree = ast.parse((ROOT / "train_with_val.py").read_text())
         main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")

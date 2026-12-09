@@ -230,6 +230,8 @@ def check_checkpoint_config(checkpoint, model, inference=False):
     keys = ({"ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "dataset",
              "splitBy", "image_size"} & current.keys()
             if inference else saved.keys() | current.keys())
+    if inference and current.get("dataset") in ("qata", "mosmed"):
+        keys.discard("splitBy")
     differences = [
         f"{key}: checkpoint={saved.get(key, '<missing>')!r}, current={current.get(key, '<missing>')!r}"
         for key in sorted(keys)
