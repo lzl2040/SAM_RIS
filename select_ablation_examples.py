@@ -35,7 +35,9 @@ def main():
     parser.add_argument("--output", type=Path, required=True, help="New selected-example directory")
     parser.add_argument("--min_gap", type=float, default=0.05,
                         help="Full minus the strongest other ablation; 0.05 = 5 percentage points.")
-    parser.add_argument("--top", type=int, default=6)
+    parser.add_argument("--top", type=int, default=5)
+    parser.add_argument("--sample_keys", nargs="+", metavar="REF:CAPTION",
+                        help="Explicit ordered ref:caption-index pairs after visual inspection.")
     args = parser.parse_args()
     if not 0 <= args.min_gap <= 1 or args.top < 1:
         parser.error("min_gap must be in [0,1] and top must be positive")
@@ -43,7 +45,22 @@ def main():
     qualifying = rank_examples(report, args.min_gap)
     if not qualifying:
         raise SystemExit("No candidate meets the threshold; predictions have not been changed.")
-    selected = qualifying[:args.top]
+    if args.sample_keys:
+        try:
+            pairs = [tuple(map(int, key.split(":"))) for key in args.sample_keys]
+            if any(len(pair) != 2 for pair in pairs):
+                raise ValueError
+        except ValueError:
+            parser.error("--sample_keys must use ref_id:caption_index")
+        if len(set(pairs)) != len(pairs):
+            parser.error("--sample_keys must not contain duplicates")
+        by_pair = {(row["ref_id"], row["caption_index"]): row for row in qualifying}
+        missing = set(pairs) - by_pair.keys()
+        if missing:
+            parser.error(f"Requested pairs do not satisfy min_gap: {sorted(missing)}")
+        selected = [by_pair[pair] for pair in pairs]
+    else:
+        selected = qualifying[:args.top]
     source = args.report.resolve().parent
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -54,7 +71,9 @@ def main():
                     candidate_report=str(args.report.resolve()),
                     candidate_count=len(report["protocol"]["samples"]),
                     min_full_minus_strongest_other=args.min_gap, qualifying_count=len(qualifying),
-                    selected_count=len(selected))
+                    selected_count=len(selected), manually_ordered_sample_keys=args.sample_keys,
+                    ground_truth_display="green mask overlay on the original image, alpha=0.45",
+                    layout="one shared column-header row; expression below each sample")
     for sample in samples:
         name = f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
         shutil.copytree(source / name, output / name)
@@ -64,7 +83,9 @@ def main():
         "not_representative_or_full_dataset_metrics": True,
         "disclosure": "Selected for full's advantage over all three ablations; "
                       "illustrative success cases, not evidence of average superiority. "
-                      "The complete candidate report includes unfavorable cases.",
+                      "The complete candidate report includes unfavorable cases. "
+                      "Explicit sample keys, when provided, are manually selected qualitative cases; "
+                      "they do not establish that either module always has a particular failure mode.",
     }
     (output / "results.json").write_text(json.dumps(selected_report, indent=2) + "\n")
     render_comparisons(output, samples, results)

@@ -142,6 +142,9 @@ python visualize_ablations.py \
 输出目录必须是新目录。生成 `overview.png/pdf`（所有样本统一排列）、
 `comparisons.pdf`（每页一个样本）、逐样本 `comparison.png`、原图与 GT，
 以及每个配置的原始 float32 `probability.npy`、概率 PNG 和二值 mask。
+总图仅顶部一行列名：Image / GT / Baseline / MMA only / TMFM only / Full；
+每行下方显示表达式，预测图右下角显示 IoU。GT 使用原图上的绿色掩码叠加
+（alpha=0.45，仅掩码区域着色），原始 `gt.png` 仍保留二值掩码以便复核。
 `samples.json` 保存样本、表达式、checkpoint 路径/epoch、训练配置和绘图协议；
 `results.json` 保存各样本 IoU 与子集 mIoU/oIoU，不能将子集指标当成全数据集结果。
 复现指定样本可传 `--sample_manifest /previous/output/samples.json`，
@@ -164,13 +167,34 @@ RefCOCO+ 用 `--dataset refcoco+`，RefCOCOg 默认 UMD，亦可显式 `--split_
 python select_ablation_examples.py \
     --report ../ablation_visualizations/refcoco_val_candidates100_seed20261107/results.json \
     --output ../ablation_visualizations/refcoco_val_full_advantage5pp \
-    --min_gap 0.05 --top 6
+    --min_gap 0.05 --top 5
 ```
 
 差距定义为 `full IoU - max(baseline, mma_only, tmfm_only IoU)`，0.05 是
 **5 个百分点**而非相对提升 5%。按差距从大到小选择，无符合样本则明确退出；
 不修改预测，不在无符合样本时偷偷降低门槛。保留完整候选集（包括失败案例），
 所选目录记录候选来源、样本数、阈值和实际差距。
+人工检查后可使用 `--sample_keys REF1:CAP1 REF2:CAP2 ...` 指定样本和顺序，
+替代自动 top 排序；CAP 为从 0 开始的表达式索引。所选样本仍必须满足
+`--min_gap`，人工选择会写入报告。不应为了预设
+“MMA 只负责定位、TMFM 只负责完整性”的叙述修改预测或把不符合的案例称为符合。
+本次按空间响应现象补查了 600 个固定随机候选及 43 条原始表达式，
+与原 100 个候选合计 743 次评估、738 个不同图像/表达式对。完整来源保留在
+`ablation_visualizations/refcoco_val_spatial_pattern_pool/`，最终紧凑五例在
+`ablation_visualizations/refcoco_val_spatial_patterns5/overview.png` 和同名 PDF。
+五例为三明治、米饭碗、中间长颈鹿、抱玩具狗的男子及左侧马，
+逐例匹配情况和不符合预期的地方见 `selection_audit.json`。
+这不是五例完全吻合预设角色的证据：baseline 不总是选错对象，TMFM 有时会同时响应
+正确对象与干扰对象。人物例中 full 相对 MMA 仅提升 0.39 个百分点；
+其余四例均超过 5 个百分点。为优先保留空间响应现象，显式使用 `--min_gap 0`：
+
+```bash
+python select_ablation_examples.py \
+    --report ../ablation_visualizations/refcoco_val_spatial_pattern_pool/results.json \
+    --output ../ablation_visualizations/refcoco_val_spatial_patterns5_reproduced \
+    --min_gap 0 --sample_keys 37940:2 8607:1 30687:0 40844:1 36723:0
+```
+
 图注必须注明这是按 full 优势选择的定性成功案例，不是随机代表性样本，
 也不能用所选样本的均值证明总体性能最好；定量结论仍用全评估集，
 建议同时展示失败案例或保留原随机样本图。

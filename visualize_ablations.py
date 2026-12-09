@@ -125,47 +125,56 @@ def render_comparisons(output, samples, results, alpha=0.45):
     # ScalarMappable uses the same normalization for every sample and model.
     cmap = plt.get_cmap("viridis")
     scalar = plt.cm.ScalarMappable(norm=plt.Normalize(0, 1), cmap=cmap)
-    overview, axes = plt.subplots(len(samples), 6, figsize=(18, 3 * len(samples)), squeeze=False)
+    labels = ("Image", "GT", "Baseline", "MMA only", "TMFM only", "Full")
+    ratios = []
+    for sample in samples:
+        folder = output / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+        with Image.open(folder / "image.png") as source:
+            ratios.extend([source.height / source.width, 0.13])
+    overview = plt.figure(figsize=(14, 2.25 * sum(ratios) + 0.4))
+    grid = overview.add_gridspec(len(samples) * 2, 6, height_ratios=ratios,
+                                hspace=0.015, wspace=0.015)
     with PdfPages(output / "comparisons.pdf") as pdf:
         for row, sample in enumerate(samples):
             folder = output / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
             image = np.array(Image.open(folder / "image.png").convert("RGB"))
             target = np.array(Image.open(folder / "gt.png")) > 0
-            figure, panels = plt.subplots(2, 6, figsize=(18, 6), squeeze=False)
-            figure.suptitle(textwrap.fill(
-                f"Ref {sample['ref_id']} | {sample['caption']}", width=130))
-            for grid in [panels, axes[row:row + 1]]:
-                for line in grid:
-                    line[0].imshow(image)
-                    line[0].set_title("Image")
-                    line[1].imshow(target, cmap="gray", vmin=0, vmax=1)
-                    line[1].set_title("Ground truth")
+            gt_overlay = image.astype(np.float32) / 255.0
+            gt_overlay[target] = (1 - alpha) * gt_overlay[target] + alpha * np.array([0., 1., 0.])
+            figure, panels = plt.subplots(
+                1, 6, figsize=(14, 2.25 * image.shape[0] / image.shape[1] + 0.65),
+                squeeze=False)
+            axes = [overview.add_subplot(grid[2 * row, column]) for column in range(6)]
+            images = [image, gt_overlay]
             for column, mode in enumerate(MODES, 2):
                 probability = np.load(folder / mode / "probability.npy")
                 heat = cmap(probability)[..., :3]
-                overlay = (1 - alpha) * image / 255.0 + alpha * heat
-                label = f"{mode}\nIoU {results[mode][row]['IoU'] * 100:.2f}%"
-                panels[0, column].imshow(overlay)
-                panels[0, column].set_title(label)
-                panels[1, column].imshow(probability > 0.5, cmap="gray", vmin=0, vmax=1)
-                panels[1, column].set_title(f"{mode} mask")
-                axes[row, column].imshow(overlay)
-                axes[row, column].set_title(label)
-            axes[row, 0].set_ylabel(textwrap.fill(
-                f"Ref {sample['ref_id']}: {sample['caption']}", width=24), fontsize=8)
-            for axis in panels.flat:
-                axis.set_axis_off()
-            for axis in axes[row]:
-                axis.set_xticks([])
-                axis.set_yticks([])
-            figure.subplots_adjust(right=0.94, top=0.82, hspace=0.3)
-            figure.colorbar(scalar, cax=figure.add_axes([0.96, 0.25, 0.012, 0.5]),
-                            label="Foreground probability (not attention)")
+                images.append((1 - alpha) * image / 255.0 + alpha * heat)
+            for column, pixels in enumerate(images):
+                for axis in (panels[0, column], axes[column]):
+                    axis.imshow(pixels)
+                    axis.set_axis_off()
+                    if column >= 2:
+                        axis.text(
+                            0.97, 0.03, f"IoU {results[MODES[column - 2]][row]['IoU'] * 100:.1f}%",
+                            transform=axis.transAxes, ha="right", va="bottom",
+                            color="white", fontsize=8,
+                            bbox=dict(facecolor="black", alpha=0.55, edgecolor="none", pad=1))
+                panels[0, column].set_title(labels[column], fontsize=10)
+                if row == 0:
+                    axes[column].set_title(labels[column], fontsize=10)
+            caption = textwrap.fill(f'({row + 1}) "{sample["caption"]}"', width=145)
+            caption_axis = overview.add_subplot(grid[2 * row + 1, :])
+            caption_axis.set_axis_off()
+            caption_axis.text(0.5, 0.5, caption, ha="center", va="center", fontsize=10)
+            figure.subplots_adjust(left=0.005, right=0.94, top=0.86, bottom=0.17, wspace=0.015)
+            figure.text(0.47, 0.04, caption, ha="center", fontsize=10)
+            figure.colorbar(scalar, cax=figure.add_axes([0.955, 0.2, 0.008, 0.6]))
             figure.savefig(folder / "comparison.png", dpi=150, bbox_inches="tight")
             pdf.savefig(figure, bbox_inches="tight")
             plt.close(figure)
-        overview.subplots_adjust(left=0.13, right=0.94, hspace=0.45)
-        overview.colorbar(scalar, cax=overview.add_axes([0.96, 0.2, 0.01, 0.6]),
+        overview.subplots_adjust(left=0.005, right=0.94, top=0.97, bottom=0.005)
+        overview.colorbar(scalar, cax=overview.add_axes([0.955, 0.2, 0.008, 0.6]),
                          label="Foreground probability (not attention)")
         overview.savefig(output / "overview.png", dpi=150, bbox_inches="tight")
         overview.savefig(output / "overview.pdf", bbox_inches="tight")
@@ -248,6 +257,8 @@ def main():
         "samples": samples, "response": "sigmoid of FP32 low-resolution logits resized to original H,W",
         "interpolation": "bilinear, align_corners=False", "threshold": ">0.5",
         "color_map": "viridis", "color_range": [0, 1], "overlay_alpha": 0.45,
+        "ground_truth_display": "green mask overlay on the original image, alpha=0.45",
+        "layout": "one shared column-header row; expression below each sample",
         "per_image_normalization": False, "attention_head_or_token_aggregation": "not applicable: output probabilities",
         "amp": cli.amp, "dynamic_multimask_via_stability": True,
         "torch": torch.__version__, "gpu": torch.cuda.get_device_name(device),

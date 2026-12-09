@@ -1,5 +1,7 @@
 import importlib.util
+import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -57,6 +59,35 @@ class VisualizationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "qformer_grad"):
             visuals.verify_configs(configs)
 
+    def test_explicit_visual_selection_preserves_order_and_original_files(self):
+        samples = [{"ref_id": ref, "caption_index": 0, "caption": str(ref)} for ref in (1, 2, 3)]
+        samples.append({"ref_id": 3, "caption_index": 1, "caption": "alternate expression"})
+        report = {"protocol": {"samples": samples}, "per_sample": {
+            mode: [dict(sample, IoU=value) for sample in samples]
+            for mode, value in {"baseline": .1, "mma_only": .2, "tmfm_only": .3, "full": .8}.items()
+        }}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report_path = root / "results.json"
+            report_path.write_text(json.dumps(report))
+            for sample in samples:
+                folder = root / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+                folder.mkdir()
+                (folder / "unchanged.txt").write_text(sample["caption"])
+            output = root / "selected"
+            argv = ["select", "--report", str(report_path), "--output", str(output),
+                    "--sample_keys", "3:1", "1:0"]
+            with patch.object(sys, "argv", argv), patch.object(selection, "render_comparisons"):
+                selection.main()
+            selected = json.loads((output / "results.json").read_text())
+            self.assertEqual([row["ref_id"] for row in selected["protocol"]["samples"]], [3, 1])
+            self.assertEqual(selected["protocol"]["manually_ordered_sample_keys"], ["3:1", "1:0"])
+            self.assertEqual((output / "ref_3_caption_1/unchanged.txt").read_text(), "alternate expression")
+            self.assertEqual(json.loads(report_path.read_text()), report)
+            with patch.object(sys, "argv", argv[:-2] + ["999:0"]), \
+                    patch("sys.stderr"), self.assertRaises(SystemExit):
+                selection.main()
+
     def test_fixed_pairs_and_reused_manifest_cannot_change_expression(self):
         dataset = SimpleNamespace(
             ref_ids=[10, 20, 30], captions=[["left", "right"], ["small"], ["large"]],
@@ -94,9 +125,30 @@ class VisualizationTests(unittest.TestCase):
                 original[mode] = probability.copy()
                 np.save(destination / "probability.npy", probability)
                 results[mode] = [visuals.mask_metrics(probability, target)]
+            shutil.copytree(folder, root / "ref_2_caption_0")
+            samples.append(dict(samples[0], ref_id=2))
+            for mode in visuals.MODES:
+                results[mode].append(dict(results[mode][0]))
             # Full is deliberately worse than baseline: rendering must not alter its result.
             self.assertGreater(results["baseline"][0]["IoU"], results["full"][0]["IoU"])
-            visuals.render_comparisons(root, samples, results)
+            from matplotlib.figure import Figure
+            savefig = Figure.savefig
+            rendered = {}
+
+            def capture(figure, path, *args, **kwargs):
+                if isinstance(path, Path) and path.name == "overview.png":
+                    rendered["titles"] = [axis.get_title() for axis in figure.axes if axis.get_title()]
+                    rendered["gt"] = np.asarray(figure.axes[1].images[0].get_array())
+                return savefig(figure, path, *args, **kwargs)
+
+            with patch.object(Figure, "savefig", capture):
+                visuals.render_comparisons(root, samples, results)
+            self.assertEqual(rendered["titles"],
+                             ["Image", "GT", "Baseline", "MMA only", "TMFM only", "Full"])
+            np.testing.assert_allclose(rendered["gt"][0, 0],
+                                       .55 * np.array([100, 100, 100]) / 255 + .45 * np.array([0, 1, 0]),
+                                       atol=1e-7)
+            np.testing.assert_allclose(rendered["gt"][0, -1], [100 / 255] * 3, atol=1e-7)
             for mode in visuals.MODES:
                 np.testing.assert_array_equal(np.load(folder / mode / "probability.npy"), original[mode])
             for path in [root / "overview.png", root / "overview.pdf",
