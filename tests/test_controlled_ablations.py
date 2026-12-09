@@ -155,7 +155,7 @@ class ControlledAblationTests(unittest.TestCase):
 
     def test_checkpoint_retains_trainable_embeddings_and_rejects_wrong_mode(self):
         namespace = load_definitions(
-            "train_with_val.py", ["make_checkpoint", "load_resume_checkpoint"],
+            "train_with_val.py", ["make_checkpoint", "load_resume_checkpoint", "check_checkpoint_config"],
             {"torch": torch, "os": os, "move_optimizer_to_device": Mock()},
         )
         model = self.model("baseline")
@@ -322,17 +322,22 @@ class ControlledAblationTests(unittest.TestCase):
         evaluate = Mock(return_value={"mIoU": .4, "oIoU": .6, "Dice": .5})
         get_dataset = Mock(return_value=[1, 2])
         namespace = load_definitions(
-            "train_with_val.py", ["test_best_medical_checkpoint"],
+            "train_with_val.py", ["test_best_medical_checkpoint", "check_checkpoint_config"],
             {"torch": torch, "Path": Path, "json": json, "get_dataset": get_dataset,
              "DataLoader": lambda dataset, **kwargs: dataset, "validate_refcoco": evaluate})
         model = nn.Linear(1, 1)
-        model.experiment_config = {"ablation": "full"}
+        model.experiment_config = {"ablation": "full", "world_size": 1, "batch_size": 36,
+                                   "image_size": 480, "dataset": "qata"}
         args = SimpleNamespace(dataset="qata", workers=0, val_print_interval=0,
                                val_batch_size=4, val_amp=False)
         with tempfile.TemporaryDirectory() as directory:
             checkpoint_path = Path(directory) / "ris_sam_model_best_oiou.pth"
-            torch.save({"model": {"weight": torch.tensor([[.25]]), "bias": torch.tensor([.1])},
-                        "epoch": 10, "experiment_config": model.experiment_config}, checkpoint_path)
+            checkpoint = {
+                "model": {"weight": torch.tensor([[.25]]), "bias": torch.tensor([.1])},
+                "epoch": 10,
+                "experiment_config": dict(model.experiment_config, world_size=8, batch_size=12),
+            }
+            torch.save(checkpoint, checkpoint_path)
             result = namespace["test_best_medical_checkpoint"](
                 model, args, None, None, "cpu", Mock(), directory)
             self.assertAlmostEqual(model.weight.item(), .25)
@@ -345,10 +350,38 @@ class ControlledAblationTests(unittest.TestCase):
             self.assertEqual(saved["metrics"], result)
             self.assertEqual(saved["epoch"], 10)
             self.assertEqual(saved["split"], "test")
+            with self.assertRaisesRegex(ValueError, "batch_size.*checkpoint=12, current=36"):
+                namespace["check_checkpoint_config"](checkpoint, model)
+            for key, wrong in [("ablation", "baseline"), ("image_size", 1024), ("dataset", "mosmed")]:
+                incompatible = copy.deepcopy(checkpoint)
+                incompatible["experiment_config"][key] = wrong
+                torch.save(incompatible, checkpoint_path)
+                with self.assertRaisesRegex(ValueError, key):
+                    namespace["test_best_medical_checkpoint"](
+                        model, args, None, None, "cpu", Mock(), directory)
             checkpoint_path.unlink()
             with self.assertRaises(FileNotFoundError):
                 namespace["test_best_medical_checkpoint"](
                     model, args, None, None, "cpu", Mock(), directory)
+
+    def test_test_only_does_not_restore_training_state(self):
+        tree = ast.parse((ROOT / "train_with_val.py").read_text())
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        resume_branch = next(
+            node for node in main.body if isinstance(node, ast.If)
+            and ast.unparse(node.test) == "args.resume is not None")
+        for test_only in (True, False):
+            restore = Mock(return_value=(40, .7, .2))
+            namespace = {
+                "args": SimpleNamespace(resume="/run/latest.pth", medical_test_only=test_only),
+                "load_resume_checkpoint": restore, "Path": Path, "model_without_ddp": Mock(),
+                "optimizer": Mock(), "lr_scheduler": Mock(), "scaler": Mock(),
+                "device": "cpu", "logger": Mock(),
+            }
+            exec(compile(ast.Module(body=[resume_branch], type_ignores=[]),
+                         "train_with_val.py", "exec"), namespace)
+            self.assertEqual(restore.call_count, 0 if test_only else 1)
+            self.assertEqual(namespace["model_save_path"], Path("/run"))
 
 
 if __name__ == "__main__":

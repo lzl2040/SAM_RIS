@@ -222,14 +222,30 @@ def validate_refcoco(model, data_loader, device, logger, epoch, print_interval,
     return {"mIoU": m_iou, "oIoU": o_iou, **precision_metrics, **dice_metrics}
 
 
+def check_checkpoint_config(checkpoint, model, inference=False):
+    saved = checkpoint.get("experiment_config")
+    if not isinstance(saved, dict):
+        raise ValueError("Checkpoint configuration differs or is missing: experiment_config is unavailable.")
+    current = model.experiment_config
+    keys = ({"ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "dataset",
+             "splitBy", "image_size"} & current.keys()
+            if inference else saved.keys() | current.keys())
+    differences = [
+        f"{key}: checkpoint={saved.get(key, '<missing>')!r}, current={current.get(key, '<missing>')!r}"
+        for key in sorted(keys)
+        if key not in saved or key not in current or saved[key] != current[key]
+    ]
+    if differences:
+        raise ValueError("Checkpoint configuration differs:\n" + "\n".join(differences))
+
+
 def test_best_medical_checkpoint(model, args, image_transforms, cnn_transform,
                                  device, logger, model_save_path):
     checkpoint_path = Path(model_save_path) / "ris_sam_model_best_oiou.pth"
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"No validation-best checkpoint for medical testing: {checkpoint_path}")
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
-    if checkpoint.get("experiment_config") != model.experiment_config:
-        raise ValueError("Medical test checkpoint configuration differs from the current model.")
+    check_checkpoint_config(checkpoint, model, inference=True)
     model.load_state_dict(checkpoint["model"], strict=False)
     test_dataset = get_dataset("test", transform=image_transforms, cnn_transform=cnn_transform,
                                args=args, eval_mode=True)
@@ -277,8 +293,7 @@ def load_resume_checkpoint(resume_path, model, optimizer, lr_scheduler, scaler, 
 
     logger.info(f"=> loading resume checkpoint '{resume_path}'")
     checkpoint = torch.load(resume_path, map_location="cpu", weights_only=False)
-    if checkpoint.get("experiment_config") != model.experiment_config:
-        raise ValueError("Resume configuration differs or is missing; start a new controlled run.")
+    check_checkpoint_config(checkpoint, model)
     model.load_state_dict(checkpoint["model"], strict=False)
 
     if "optimizer" in checkpoint:
@@ -476,9 +491,10 @@ def main():
             logger.info("=> auto resume found no checkpoint; starting a new run")
 
     if args.resume is not None:
-        start_epoch, best_oIoU, best_loss = load_resume_checkpoint(
-            args.resume, model_without_ddp, optimizer, lr_scheduler, scaler, device, logger
-        )
+        if not args.medical_test_only:
+            start_epoch, best_oIoU, best_loss = load_resume_checkpoint(
+                args.resume, model_without_ddp, optimizer, lr_scheduler, scaler, device, logger
+            )
         model_save_path = Path(args.resume).parent
         # sam_rvos_model.set_model_save_path(model_save_path)
     else:
