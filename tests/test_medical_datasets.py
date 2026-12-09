@@ -1,11 +1,13 @@
+import ast
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from openpyxl import Workbook
@@ -37,6 +39,68 @@ def sheet(path, rows):
 
 
 class MedicalTests(unittest.TestCase):
+    def test_test_model_reports_per_image_dice_only_for_medical_data(self):
+        class Meter:
+            def __init__(self):
+                self.values = []
+                self.avg = 0.0
+
+            def update(self, value):
+                self.values.append(value)
+                self.avg = sum(self.values) / len(self.values)
+
+        metrics = load("medical_test_metrics", "utils/metrics.py")
+        namespace = {
+            "np": np, "torch": torch, "F": torch.nn.functional,
+            "os": os, "Image": Image, "AverageMeter": Meter,
+            "IoU": metrics.IoU, "tqdm": lambda loader: loader,
+            "_set_encoder_focus_cache": lambda *args: False,
+            "draw_contours": lambda image, *args: image,
+            "overlay_mask_on_image": lambda image, *args, **kwargs: image,
+            "cv2": SimpleNamespace(COLOR_BGR2RGB=0, cvtColor=lambda image, _: image),
+        }
+        tree = ast.parse((ROOT / "test.py").read_text())
+        definition = next(node for node in tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "test_model")
+        exec(compile(ast.Module(body=[definition], type_ignores=[]), "test.py", "exec"), namespace)
+        predictions = [
+            torch.tensor([[[[1, 0], [0, 0]]]]),
+            torch.tensor([[[[1, 0], [0, 0]]]]),
+            torch.zeros(1, 1, 2, 2),
+        ]
+        targets = [
+            predictions[0],
+            torch.tensor([[[[1, 1], [1, 0]]]]),
+            predictions[2],
+        ]
+        image = torch.zeros(1, 3, 2, 2)
+        loader = [
+            (image, image, target, ["lesion"], image, image,
+             {"org_size": torch.tensor([[2, 2]]),
+              "raw_masks": target[0], "raw_imgs": torch.zeros(1, 2, 2, 3)})
+            for target in targets
+        ]
+        for dataset in ("qata", "mosmed", "refcoco"):
+            with self.subTest(dataset=dataset), tempfile.TemporaryDirectory() as directory:
+                args = SimpleNamespace(
+                    dataset=dataset, encoder_focus_dir=None, gate_stats_dir=None,
+                    visualize_encoder_focus=False, visualize_gate_stats=False,
+                    gate_stats_interval=1, controlled_visuals=True,
+                )
+                model = Mock(side_effect=[
+                    (None, (pred.float() * 2 - 1) * 10, None, None, None)
+                    for pred in predictions
+                ])
+                logger = Mock()
+                namespace["test_model"](model, loader, "cpu", logger, directory, args)
+                final = logger.info.call_args.args[0]
+                if dataset == "refcoco":
+                    self.assertNotIn("Dice", final)
+                else:
+                    self.assertIn("Mean Dice is 50.00", final)
+                    progress = logger.info.call_args_list[-2].args[0]
+                    self.assertIn("Dice: 49.9998", progress)
+
     def test_mosmed_official_split_pairing_and_overlap_guard(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

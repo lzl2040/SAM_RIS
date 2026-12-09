@@ -450,6 +450,8 @@ def test_model(model, data_loader, device, logger, save_path, args):
     iterations = 0
     pred_iou = 0
     miou_avg = AverageMeter()
+    medical = args.dataset in ("qata", "mosmed")
+    dice_avg = AverageMeter() if medical else None
     encoder_focus_saved = 0
     gate_visual_saved = 0
     gate_stats_saved = 0
@@ -545,6 +547,8 @@ def test_model(model, data_loader, device, logger, save_path, args):
                 this_iou = 0.0 if U == 0 else I * 1.0 / U
                 miou_avg.update(this_iou)
                 mean_IoU.append(this_iou)
+                if medical:
+                    dice_avg.update(2.0 * I / (I + U + 1e-5))
 
                 # ---------------- visualize ----------------------#
                 # if this_iou > 0:
@@ -604,7 +608,10 @@ def test_model(model, data_loader, device, logger, save_path, args):
                     seg_correct[n_eval_iou] += (this_iou >= eval_seg_iou)
                 
                 seg_total += 1
-                logger.info(f"Num: {seg_total} mIoU: {miou_avg.avg * 100:.4f}, oIoU: {(cum_I / cum_U) * 100:.4f}")
+                progress = f"Num: {seg_total} mIoU: {miou_avg.avg * 100:.4f}, oIoU: {(cum_I / cum_U) * 100:.4f}"
+                if medical:
+                    progress += f", Dice: {dice_avg.avg * 100:.4f}"
+                logger.info(progress)
 
     # mean_IoU = np.array(mean_IoU)
     mIoU = miou_avg.avg
@@ -613,6 +620,8 @@ def test_model(model, data_loader, device, logger, save_path, args):
     res_str += 'Final results:\n'
     res_str += 'Mean IoU is %.2f\n' % (mIoU * 100.)
     res_str += 'Overall IoU is %.2f\n' % (oIoU * 100.)
+    if medical:
+        res_str += 'Mean Dice is %.2f\n' % (dice_avg.avg * 100.)
 
     for n_eval_iou in range(len(eval_seg_iou_list)):
         precision = seg_correct[n_eval_iou] * 100. / seg_total
