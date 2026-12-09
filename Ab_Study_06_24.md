@@ -38,6 +38,18 @@ MosMed **2183/273/273**。脚本拒绝缺失/歧义配对、尺寸不一致及�
 或 `--dataset mosmed` 时额外报告逐图平均 Dice（百分数），使用与 IoU 相同的
 原尺寸预测、`sigmoid > 0.5` 二值化，逐图计算 `2I / (I + U + 1e-5)` 后平均；
 预测和真值均为空时记 0。测试集需显式指定 `--split test`。
+`train_with_val.py` 对医学数据在每轮验证中同样报告 Dice；训练结束后，
+自动加载当前运行的 `ris_sam_model_best_oiou.pth`，仅在独立 `test` 集上评估一次，
+将结果写入日志及权重目录的 `medical_test_results.json`。仍仅按验证集 oIoU 选权重，
+不使用测试集选模型。禁用验证时不自动测试。
+已经训练完成的运行可以跳过训练、直接测试（模型配置、数据路径等需与原训练一致）：
+
+```bash
+DATASET=qata ABLATION=full bash train_with_val_new.sh \
+    --resume /path/to/run/ris_sam_model_latest.pth --medical_test_only
+```
+
+此模式读取 `--resume` 同目录下的验证最佳权重，而非默认使用最后一轮权重。
 不要直接将这些指标与采用不同预处理、划分或 Dice 定义的论文数字对比。
 
 ## 小修受控消融（新实验，不替换下方历史结果）

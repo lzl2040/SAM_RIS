@@ -1,5 +1,6 @@
 import ast
 import copy
+import json
 from contextlib import nullcontext
 import os
 from pathlib import Path
@@ -303,6 +304,51 @@ class ControlledAblationTests(unittest.TestCase):
         self.assertFalse(model.training)
         self.assertEqual(metrics["mIoU"], 0.)
         self.assertEqual(metrics["oIoU"], 0.)
+
+        metrics = namespace["validate_refcoco"](
+            model, [row], "cpu", Mock(), 0, 0, report_dice=True, split_name="Test")
+        self.assertEqual(metrics["Dice"], 0.)
+        row = (image, image, target, ["perfect#####full"], image, image,
+               {"org_size": torch.tensor([[2, 2]]), "raw_masks": target})
+        logger = Mock()
+        metrics = namespace["validate_refcoco"](
+            model, [row], "cpu", logger, 9, 1, report_dice=True, split_name="Test")
+        expected_dice = (2 / (2 + 1e-5) + 2 / (5 + 1e-5)) / 2
+        self.assertAlmostEqual(metrics["Dice"], expected_dice)
+        self.assertIn("Test Final Epoch: 10", logger.info.call_args.args[0])
+        self.assertIn("Dice:", logger.info.call_args.args[0])
+
+    def test_medical_test_loads_validation_best_and_saves_test_metrics(self):
+        evaluate = Mock(return_value={"mIoU": .4, "oIoU": .6, "Dice": .5})
+        get_dataset = Mock(return_value=[1, 2])
+        namespace = load_definitions(
+            "train_with_val.py", ["test_best_medical_checkpoint"],
+            {"torch": torch, "Path": Path, "json": json, "get_dataset": get_dataset,
+             "DataLoader": lambda dataset, **kwargs: dataset, "validate_refcoco": evaluate})
+        model = nn.Linear(1, 1)
+        model.experiment_config = {"ablation": "full"}
+        args = SimpleNamespace(dataset="qata", workers=0, val_print_interval=0,
+                               val_batch_size=4, val_amp=False)
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint_path = Path(directory) / "ris_sam_model_best_oiou.pth"
+            torch.save({"model": {"weight": torch.tensor([[.25]]), "bias": torch.tensor([.1])},
+                        "epoch": 10, "experiment_config": model.experiment_config}, checkpoint_path)
+            result = namespace["test_best_medical_checkpoint"](
+                model, args, None, None, "cpu", Mock(), directory)
+            self.assertAlmostEqual(model.weight.item(), .25)
+            self.assertEqual(get_dataset.call_args.args, ("test",))
+            self.assertTrue(get_dataset.call_args.kwargs["eval_mode"])
+            self.assertEqual(evaluate.call_args.args[4], 9)
+            self.assertTrue(evaluate.call_args.kwargs["report_dice"])
+            self.assertEqual(evaluate.call_args.kwargs["split_name"], "Test")
+            saved = json.loads((Path(directory) / "medical_test_results.json").read_text())
+            self.assertEqual(saved["metrics"], result)
+            self.assertEqual(saved["epoch"], 10)
+            self.assertEqual(saved["split"], "test")
+            checkpoint_path.unlink()
+            with self.assertRaises(FileNotFoundError):
+                namespace["test_best_medical_checkpoint"](
+                    model, args, None, None, "cpu", Mock(), directory)
 
 
 if __name__ == "__main__":

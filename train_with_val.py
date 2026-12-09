@@ -1,4 +1,5 @@
 import monai
+import json
 from args import get_parser
 import numpy as np
 import random
@@ -140,11 +141,11 @@ def build_refcoco_val_loader(args, image_transforms, cnn_transform):
 
 
 def validate_refcoco(model, data_loader, device, logger, epoch, print_interval,
-                     batch_size=4, amp=False):
+                     batch_size=4, amp=False, report_dice=False, split_name="Val"):
     if batch_size < 1:
         raise ValueError("Validation batch size must be positive")
     eval_seg_iou_list = [.5, .6, .7, .8, .9]
-    totals = torch.zeros(8, dtype=torch.float64, device=device)
+    totals = torch.zeros(9, dtype=torch.float64, device=device)
     thresholds = torch.tensor(eval_seg_iou_list, dtype=torch.float64, device=device)
     seg_total = 0
 
@@ -187,21 +188,25 @@ def validate_refcoco(model, data_loader, device, logger, epoch, print_interval,
                 totals[0] += intersection.sum()
                 totals[1] += union.sum()
                 totals[2] += ious.sum()
-                totals[3:] += (ious[:, None] >= thresholds).sum(0)
+                totals[3:8] += (ious[:, None] >= thresholds).sum(0)
+                if report_dice:
+                    totals[8] += (2 * intersection / (intersection + union + 1e-5)).sum()
                 seg_total += count
 
             if local_print_step(step, print_interval):
-                cum_I, cum_U, iou_sum, *seg_correct = totals.tolist()
+                cum_I, cum_U, iou_sum, *seg_correct = totals[:8].tolist()
+                dice_log = (f", Dice:{totals[8].item() / max(seg_total, 1) * 100:.4f}"
+                            if report_dice else "")
                 o_iou = 0.0 if cum_U == 0 else cum_I / cum_U
                 precision_log = ", ".join(
                     f"Pr@{eval_seg_iou_list[i]:.1f}:{seg_correct[i] * 100.0 / max(seg_total, 1):.2f}"
                     for i in range(len(eval_seg_iou_list))
                 )
-                logger.info(f"Val Epoch: {epoch + 1} Step:{step}/{len(data_loader)} "
+                logger.info(f"{split_name} Epoch: {epoch + 1} Step:{step}/{len(data_loader)} "
                             f"mIoU:{iou_sum / max(seg_total, 1) * 100:.4f}, oIoU:{o_iou * 100:.4f}, "
-                            f"{precision_log}")
+                            f"{precision_log}{dice_log}")
 
-    cum_I, cum_U, iou_sum, *seg_correct = totals.tolist()
+    cum_I, cum_U, iou_sum, *seg_correct = totals[:8].tolist()
     m_iou = iou_sum / max(seg_total, 1)
     o_iou = 0.0 if cum_U == 0 else cum_I / cum_U
     precision_metrics = {
@@ -209,10 +214,40 @@ def validate_refcoco(model, data_loader, device, logger, epoch, print_interval,
         for i in range(len(eval_seg_iou_list))
     }
     precision_log = ", ".join(f"{key}: {value:.2f}%" for key, value in precision_metrics.items())
-    logger.info(f"Val Final Epoch: {epoch + 1}, Samples: {seg_total}, "
-                f"mIoU: {m_iou * 100:.4f}, oIoU: {o_iou * 100:.4f}, {precision_log}")
+    dice_metrics = {"Dice": totals[8].item() / max(seg_total, 1)} if report_dice else {}
+    dice_log = f", Dice: {dice_metrics['Dice'] * 100:.4f}" if report_dice else ""
+    logger.info(f"{split_name} Final Epoch: {epoch + 1}, Samples: {seg_total}, "
+                f"mIoU: {m_iou * 100:.4f}, oIoU: {o_iou * 100:.4f}, {precision_log}{dice_log}")
     model.train(was_training)
-    return {"mIoU": m_iou, "oIoU": o_iou, **precision_metrics}
+    return {"mIoU": m_iou, "oIoU": o_iou, **precision_metrics, **dice_metrics}
+
+
+def test_best_medical_checkpoint(model, args, image_transforms, cnn_transform,
+                                 device, logger, model_save_path):
+    checkpoint_path = Path(model_save_path) / "ris_sam_model_best_oiou.pth"
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"No validation-best checkpoint for medical testing: {checkpoint_path}")
+    checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=False)
+    if checkpoint.get("experiment_config") != model.experiment_config:
+        raise ValueError("Medical test checkpoint configuration differs from the current model.")
+    model.load_state_dict(checkpoint["model"], strict=False)
+    test_dataset = get_dataset("test", transform=image_transforms, cnn_transform=cnn_transform,
+                               args=args, eval_mode=True)
+    test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False,
+                             num_workers=args.workers, pin_memory=True)
+    logger.info(f"Testing {args.dataset} test split using validation-best checkpoint "
+                f"{checkpoint_path}, epoch {checkpoint['epoch']}, samples {len(test_dataset)}")
+    metrics = validate_refcoco(
+        model, test_loader, device, logger, checkpoint["epoch"] - 1, args.val_print_interval,
+        batch_size=args.val_batch_size, amp=args.val_amp, report_dice=True, split_name="Test")
+    result_path = Path(model_save_path) / "medical_test_results.json"
+    result_path.write_text(json.dumps({
+        "dataset": args.dataset, "split": "test", "samples": len(test_dataset),
+        "checkpoint": str(checkpoint_path), "epoch": checkpoint["epoch"], "metrics": metrics,
+        "metric_units": "mIoU/oIoU/Dice: fractions; Precision: percentages",
+    }, indent=2) + "\n")
+    logger.info(f"Test results saved to {result_path}")
+    return metrics
 
 
 def local_print_step(step, print_interval):
@@ -222,7 +257,7 @@ def local_print_step(step, print_interval):
 def format_validation_metrics(metrics):
     metric_text = []
     for metric_name, metric_value in metrics.items():
-        if metric_name in ("mIoU", "oIoU"):
+        if metric_name in ("mIoU", "oIoU", "Dice"):
             metric_text.append(f"{metric_name}: {metric_value * 100:.4f}%")
         else:
             metric_text.append(f"{metric_name}: {metric_value:.2f}%")
@@ -405,7 +440,7 @@ def main():
                                        cnn_transform=cnn_transform,
                                        args=args)
     val_loader = None
-    if local_rank == 0 and args.val_interval > 0:
+    if local_rank == 0 and args.val_interval > 0 and not args.medical_test_only:
         val_loader = build_refcoco_val_loader(args, image_transforms, cnn_transform)
 
     if local_rank == 0:
@@ -450,6 +485,8 @@ def main():
         run_id = datetime.now().strftime("%Y%m%d-%H%M")
         model_save_path = os.path.join(args.work_dir, args.task_name + "-" + run_id)
         os.makedirs(model_save_path, exist_ok=True)
+    if args.medical_test_only and (args.dataset not in ("qata", "mosmed") or args.resume is None):
+        raise ValueError("--medical_test_only requires a medical dataset and an existing --resume checkpoint.")
     if args.pretrain is not None and args.resume is None:
         checkpoint = torch.load(args.pretrain, map_location="cpu", weights_only=False)
         model_without_ddp.load_state_dict(checkpoint["model"], strict=False)
@@ -460,7 +497,7 @@ def main():
     loss_avg = AverageMeter()
     optimizer.zero_grad()
 
-    for epoch in range(start_epoch, num_epochs):
+    for epoch in range(start_epoch, start_epoch if args.medical_test_only else num_epochs):
         epoch_loss = 0
         if args.distributed:
             train_sampler.set_epoch(epoch)
@@ -501,7 +538,8 @@ def main():
             if val_loader is not None and (epoch + 1) % args.val_interval == 0:
                 val_metrics = validate_refcoco(model_without_ddp, val_loader, device, logger, epoch,
                                                args.val_print_interval,
-                                               batch_size=args.val_batch_size, amp=args.val_amp)
+                                               batch_size=args.val_batch_size, amp=args.val_amp,
+                                               report_dice=(args.val_dataset or args.dataset) in ("qata", "mosmed"))
                 val_oIoU = val_metrics["oIoU"]
                 logger.info(f"Validation at epoch {epoch + 1}: mIoU={val_metrics['mIoU'] * 100:.4f}, oIoU={val_oIoU * 100:.4f}")
                 if val_oIoU > best_oIoU:
@@ -543,7 +581,9 @@ def main():
         if args.distributed:
             distributed.barrier()
     if local_rank == 0:
-        if best_val_metrics is not None:
+        if args.medical_test_only:
+            logger.info("Training skipped; testing the existing validation-best medical checkpoint.")
+        elif best_val_metrics is not None:
             logger.info(
                 f"Training completed. Best validation epoch: {best_val_epoch}, "
                 f"{format_validation_metrics(best_val_metrics)}"
@@ -552,8 +592,17 @@ def main():
             logger.info("Training completed. No validation metrics were recorded.")
         if best_loss_epoch is not None:
             logger.info(f"Best training loss epoch: {best_loss_epoch}, loss: {best_loss:.4f}")
-        elif best_val_metrics is None:
+        elif best_val_metrics is None and not args.medical_test_only:
             logger.info(f"Best oIoU: {best_oIoU * 100:.4f}%, best_loss: {best_loss:.4f}")
+        if args.dataset in ("qata", "mosmed"):
+            if args.val_interval > 0 or args.medical_test_only:
+                test_best_medical_checkpoint(
+                    model_without_ddp, args, image_transforms, cnn_transform,
+                    device, logger, model_save_path)
+            else:
+                logger.info("Medical testing skipped: validation is disabled, so no validation-best model was selected.")
+    if args.distributed:
+        distributed.barrier()
 
 if __name__ == '__main__':
     main()

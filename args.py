@@ -29,6 +29,8 @@ def get_parser():
                         help="Maximum number of captions per object evaluated in one forward pass.")
     parser.add_argument("--val_amp", action="store_true",
                         help="Enable CUDA AMP during validation; may slightly change metrics.")
+    parser.add_argument("--medical_test_only", action="store_true",
+                        help="Skip training and test the validation-best medical checkpoint beside --resume.")
     parser.add_argument("--exclude_eval_images", action="store_true",
                         help="Remove training refs whose images occur in any loaded dataset's held-out refs.")
     parser.add_argument("--controlled_visuals", action="store_true",
