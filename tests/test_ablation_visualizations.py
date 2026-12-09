@@ -62,6 +62,8 @@ class VisualizationTests(unittest.TestCase):
     def test_explicit_visual_selection_preserves_order_and_original_files(self):
         samples = [{"ref_id": ref, "caption_index": 0, "caption": str(ref)} for ref in (1, 2, 3)]
         samples.append({"ref_id": 3, "caption_index": 1, "caption": "alternate expression"})
+        samples.append({"ref_id": 3, "caption_index": 1, "caption": "different dataset",
+                        "dataset": "refcoco+"})
         report = {"protocol": {"samples": samples}, "per_sample": {
             mode: [dict(sample, IoU=value) for sample in samples]
             for mode, value in {"baseline": .1, "mma_only": .2, "tmfm_only": .3, "full": .8}.items()
@@ -71,22 +73,23 @@ class VisualizationTests(unittest.TestCase):
             report_path = root / "results.json"
             report_path.write_text(json.dumps(report))
             for sample in samples:
-                folder = root / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+                folder = root / visuals.sample_directory_name(sample)
                 folder.mkdir()
                 (folder / "unchanged.txt").write_text(sample["caption"])
             output = root / "selected"
             argv = ["select", "--report", str(report_path), "--output", str(output),
-                    "--sample_keys", "3:1", "1:0"]
+                    "--sample_keys", "refcoco+:3:1", "1:0"]
             with patch.object(sys, "argv", argv), patch.object(selection, "render_comparisons"):
                 selection.main()
             selected = json.loads((output / "results.json").read_text())
             self.assertEqual([row["ref_id"] for row in selected["protocol"]["samples"]], [3, 1])
-            self.assertEqual(selected["protocol"]["manually_ordered_sample_keys"], ["3:1", "1:0"])
-            self.assertEqual((output / "ref_3_caption_1/unchanged.txt").read_text(), "alternate expression")
+            self.assertEqual(selected["protocol"]["manually_ordered_sample_keys"], ["refcoco+:3:1", "1:0"])
+            self.assertEqual((output / "refcocop_ref_3_caption_1/unchanged.txt").read_text(), "different dataset")
             self.assertEqual(json.loads(report_path.read_text()), report)
-            with patch.object(sys, "argv", argv[:-2] + ["999:0"]), \
-                    patch("sys.stderr"), self.assertRaises(SystemExit):
-                selection.main()
+            for key in ("999:0", "3:1"):
+                with patch.object(sys, "argv", argv[:-2] + [key]), \
+                        patch("sys.stderr"), self.assertRaises(SystemExit):
+                    selection.main()
 
     def test_fixed_pairs_and_reused_manifest_cannot_change_expression(self):
         dataset = SimpleNamespace(
@@ -125,8 +128,9 @@ class VisualizationTests(unittest.TestCase):
                 original[mode] = probability.copy()
                 np.save(destination / "probability.npy", probability)
                 results[mode] = [visuals.mask_metrics(probability, target)]
-            shutil.copytree(folder, root / "ref_2_caption_0")
-            samples.append(dict(samples[0], ref_id=2))
+            second = dict(samples[0], ref_id=2, dataset="refcocog")
+            shutil.copytree(folder, root / visuals.sample_directory_name(second))
+            samples.append(second)
             for mode in visuals.MODES:
                 results[mode].append(dict(results[mode][0]))
             # Full is deliberately worse than baseline: rendering must not alter its result.
@@ -139,12 +143,14 @@ class VisualizationTests(unittest.TestCase):
                 if isinstance(path, Path) and path.name == "overview.png":
                     rendered["titles"] = [axis.get_title() for axis in figure.axes if axis.get_title()]
                     rendered["gt"] = np.asarray(figure.axes[1].images[0].get_array())
+                    rendered["texts"] = [text.get_text() for axis in figure.axes for text in axis.texts]
                 return savefig(figure, path, *args, **kwargs)
 
             with patch.object(Figure, "savefig", capture):
                 visuals.render_comparisons(root, samples, results)
             self.assertEqual(rendered["titles"],
                              ["Image", "GT", "Baseline", "MMA only", "TMFM only", "Full"])
+            self.assertTrue(any("[refcocog]" in text for text in rendered["texts"]))
             np.testing.assert_allclose(rendered["gt"][0, 0],
                                        .55 * np.array([100, 100, 100]) / 255 + .45 * np.array([0, 1, 0]),
                                        atol=1e-7)

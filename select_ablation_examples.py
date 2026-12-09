@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import shutil
 
-from visualize_ablations import MODES, render_comparisons
+from visualize_ablations import MODES, render_comparisons, sample_directory_name
 
 
 def rank_examples(report, min_gap):
@@ -17,7 +17,8 @@ def rank_examples(report, min_gap):
         if len(rows[mode]) != len(samples):
             raise ValueError(f"Mismatched number of results: {mode}")
         for sample, row in zip(samples, rows[mode]):
-            if any(row[key] != sample[key] for key in ("ref_id", "caption_index", "caption")):
+            if (any(row[key] != sample[key] for key in ("ref_id", "caption_index", "caption"))
+                    or row.get("dataset") != sample.get("dataset")):
                 raise ValueError(f"Sample pairing differs for {mode}")
     ranked = []
     for index, sample in enumerate(samples):
@@ -36,8 +37,8 @@ def main():
     parser.add_argument("--min_gap", type=float, default=0.05,
                         help="Full minus the strongest other ablation; 0.05 = 5 percentage points.")
     parser.add_argument("--top", type=int, default=5)
-    parser.add_argument("--sample_keys", nargs="+", metavar="REF:CAPTION",
-                        help="Explicit ordered ref:caption-index pairs after visual inspection.")
+    parser.add_argument("--sample_keys", nargs="+", metavar="[DATASET:]REF:CAPTION",
+                        help="Explicit ordered samples; prefix the dataset to disambiguate mixed reports.")
     args = parser.parse_args()
     if not 0 <= args.min_gap <= 1 or args.top < 1:
         parser.error("min_gap must be in [0,1] and top must be positive")
@@ -46,19 +47,28 @@ def main():
     if not qualifying:
         raise SystemExit("No candidate meets the threshold; predictions have not been changed.")
     if args.sample_keys:
-        try:
-            pairs = [tuple(map(int, key.split(":"))) for key in args.sample_keys]
-            if any(len(pair) != 2 for pair in pairs):
-                raise ValueError
-        except ValueError:
-            parser.error("--sample_keys must use ref_id:caption_index")
-        if len(set(pairs)) != len(pairs):
-            parser.error("--sample_keys must not contain duplicates")
-        by_pair = {(row["ref_id"], row["caption_index"]): row for row in qualifying}
-        missing = set(pairs) - by_pair.keys()
-        if missing:
-            parser.error(f"Requested pairs do not satisfy min_gap: {sorted(missing)}")
-        selected = [by_pair[pair] for pair in pairs]
+        selected = []
+        seen = set()
+        for key in args.sample_keys:
+            fields = key.split(":")
+            try:
+                if len(fields) not in (2, 3):
+                    raise ValueError
+                pair = tuple(map(int, fields[-2:]))
+            except ValueError:
+                parser.error("--sample_keys must use [dataset:]ref_id:caption_index")
+            matches = [
+                row for row in qualifying
+                if (row["ref_id"], row["caption_index"]) == pair
+                and (len(fields) == 2 or row.get("dataset") == fields[0])
+            ]
+            if len(matches) != 1:
+                parser.error(f"Sample {key!r} has {len(matches)} qualifying matches; "
+                             "check min_gap and specify the dataset for mixed reports.")
+            if matches[0]["index"] in seen:
+                parser.error("--sample_keys must not contain duplicates")
+            seen.add(matches[0]["index"])
+            selected.append(matches[0])
     else:
         selected = qualifying[:args.top]
     source = args.report.resolve().parent
@@ -75,7 +85,7 @@ def main():
                     ground_truth_display="green mask overlay on the original image, alpha=0.45",
                     layout="one shared column-header row; expression below each sample")
     for sample in samples:
-        name = f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+        name = sample_directory_name(sample)
         shutil.copytree(source / name, output / name)
     (output / "samples.json").write_text(json.dumps(protocol, indent=2) + "\n")
     selected_report = {

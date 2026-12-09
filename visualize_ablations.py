@@ -114,6 +114,11 @@ def mask_metrics(probability, target):
             "IoU": intersection / union if union else 0.0}
 
 
+def sample_directory_name(sample):
+    prefix = f"{sample['dataset'].replace('+', 'p')}_" if "dataset" in sample else ""
+    return f"{prefix}ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+
+
 def render_comparisons(output, samples, results, alpha=0.45):
     import matplotlib
     matplotlib.use("Agg")
@@ -128,7 +133,7 @@ def render_comparisons(output, samples, results, alpha=0.45):
     labels = ("Image", "GT", "Baseline", "MMA only", "TMFM only", "Full")
     ratios = []
     for sample in samples:
-        folder = output / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+        folder = output / sample_directory_name(sample)
         with Image.open(folder / "image.png") as source:
             ratios.extend([source.height / source.width, 0.13])
     overview = plt.figure(figsize=(14, 2.25 * sum(ratios) + 0.4))
@@ -136,7 +141,7 @@ def render_comparisons(output, samples, results, alpha=0.45):
                                 hspace=0.015, wspace=0.015)
     with PdfPages(output / "comparisons.pdf") as pdf:
         for row, sample in enumerate(samples):
-            folder = output / f"ref_{sample['ref_id']}_caption_{sample['caption_index']}"
+            folder = output / sample_directory_name(sample)
             image = np.array(Image.open(folder / "image.png").convert("RGB"))
             target = np.array(Image.open(folder / "gt.png")) > 0
             gt_overlay = image.astype(np.float32) / 255.0
@@ -163,7 +168,8 @@ def render_comparisons(output, samples, results, alpha=0.45):
                 panels[0, column].set_title(labels[column], fontsize=10)
                 if row == 0:
                     axes[column].set_title(labels[column], fontsize=10)
-            caption = textwrap.fill(f'({row + 1}) "{sample["caption"]}"', width=145)
+            dataset_label = f'[{sample["dataset"]}] ' if "dataset" in sample else ""
+            caption = textwrap.fill(f'({row + 1}) {dataset_label}"{sample["caption"]}"', width=145)
             caption_axis = overview.add_subplot(grid[2 * row + 1, :])
             caption_axis.set_axis_off()
             caption_axis.text(0.5, 0.5, caption, ha="center", va="center", fontsize=10)

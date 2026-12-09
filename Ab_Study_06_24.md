@@ -180,7 +180,7 @@ python select_ablation_examples.py \
 “MMA 只负责定位、TMFM 只负责完整性”的叙述修改预测或把不符合的案例称为符合。
 本次按空间响应现象补查了 600 个固定随机候选及 43 条原始表达式，
 与原 100 个候选合计 743 次评估、738 个不同图像/表达式对。完整来源保留在
-`ablation_visualizations/refcoco_val_spatial_pattern_pool/`，最终紧凑五例在
+`ablation_visualizations/refcoco_val_spatial_pattern_pool/`，第一版紧凑五例在
 `ablation_visualizations/refcoco_val_spatial_patterns5/overview.png` 和同名 PDF。
 五例为三明治、米饭碗、中间长颈鹿、抱玩具狗的男子及左侧马，
 逐例匹配情况和不符合预期的地方见 `selection_audit.json`。
@@ -193,6 +193,29 @@ python select_ablation_examples.py \
     --report ../ablation_visualizations/refcoco_val_spatial_pattern_pool/results.json \
     --output ../ablation_visualizations/refcoco_val_spatial_patterns5_reproduced \
     --min_gap 0 --sample_keys 37940:2 8607:1 30687:0 40844:1 36723:0
+```
+
+第一版第 4 例的 MMA/full 差异过小，已补跑 RefCOCO+、RefCOCOg 的固定随机
+val 候选各 300 例。新版五例在
+`ablation_visualizations/spatial_patterns5_cross_dataset_v2/overview.png/pdf`，
+仅用 RefCOCOg 的 “The sandwich behind the pickle” 替换第 4 例，其余四例不变。
+新例 baseline / MMA / TMFM / full 的 IoU 分别为 20.35 / 33.09 / 47.66 / 76.82%，
+full 比 MMA 高 43.73 个百分点，比最强其他配置高 29.16 个百分点。
+它展示的是更完整的目标覆盖，**不是 TMFM 选错目标**；逐例解释仍保存在
+`selection_audit.json`。新版五例的 full 相对最强其他配置均超过 5 个百分点。
+第一版图像未被覆盖，全部候选及跨数据集来源也均保留。
+
+混合候选报告中，每个样本保留 dataset 标识，图下显示来源数据集；
+目录名也增加数据集前缀，避免不同数据集的 ref ID 冲突。
+指定样本可使用 `--sample_keys DATASET:REF:CAP`；
+不带 dataset 的键若匹配多个样本，会明确报错，不会静默选错：
+
+```bash
+python select_ablation_examples.py \
+    --report ../ablation_visualizations/cross_dataset_spatial_pattern_pool/results.json \
+    --output ../ablation_visualizations/spatial_patterns5_cross_dataset_reproduced \
+    --min_gap 0.05 --sample_keys refcoco:37940:2 refcoco:8607:1 \
+    refcoco:30687:0 refcocog:25607:1 refcoco:36723:0
 ```
 
 图注必须注明这是按 full 优势选择的定性成功案例，不是随机代表性样本，
