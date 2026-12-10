@@ -16,7 +16,7 @@ if (( ${NPROC_PER_NODE:-1} > 1 )); then
 fi
 
 # Set PRETRAIN_WEIGHT_ROOT in the environment to override the SAM2 checkpoint root.
-torchrun --nproc_per_node="${NPROC_PER_NODE:-1}" \
+"${PYTHON:-python}" -m torch.distributed.run --nproc_per_node="${NPROC_PER_NODE:-1}" \
     train_with_val.py \
     --ablation "$ABLATION" \
     --tmfm_output "${TMFM_OUTPUT:-text}" \

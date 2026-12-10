@@ -24,6 +24,22 @@ DATASET=qata ABLATION=full bash train_with_val_new.sh
 DATASET=mosmed ABLATION=full bash train_with_val_new.sh
 ```
 
+若环境混用了 `~/.local` 与 Conda 包，导致 Transformers 导入 `kernels` 时
+找不到 `huggingface_hub.errors.IncompleteSnapshotError`，可复用现有 PyTorch，
+在项目目录建立单独环境并安装已验证的文本依赖组合：
+
+```bash
+python -m venv --system-site-packages .venv-medical
+.venv-medical/bin/python -m pip install \
+    transformers==4.51.3 huggingface-hub==0.30.2 tokenizers==0.21.4
+.venv-medical/bin/python -c "from model.SAM2_RIS import SAM2_RIS; print('Import OK')"
+```
+
+无需卸载共享 Conda 中的 `kernels`，也不要盲目将 huggingface-hub 升至最新版。
+训练脚本现在通过 `${PYTHON:-python} -m torch.distributed.run` 启动，
+避免 PATH 中旧 `torchrun` 的 shebang 指向其他解释器。使用上述环境时，
+在启动命令前增加 `PYTHON="$PWD/.venv-medical/bin/python"`。
+
 MosMedData+ 可选固定通用分割 prompt（默认仍为原始逐图描述）：
 
 ```bash

@@ -3,7 +3,9 @@ timm
 hydra-core
 pandas
 decord
-transformers==4.54.0
+transformers==4.51.3
+huggingface-hub==0.30.2
+tokenizers==0.21.4
 easydict
 pycocoevalcap
 diffusers

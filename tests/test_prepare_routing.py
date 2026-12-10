@@ -56,5 +56,31 @@ class PrepareRoutingTests(unittest.TestCase):
             self.assertFalse((root / "medical").exists())
 
 
+class TrainingRoutingTests(unittest.TestCase):
+    def test_training_uses_selected_python_for_the_distributed_launcher(self):
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory) / "record python"
+            python.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "print(json.dumps(sys.argv[1:]))\n")
+            python.chmod(0o755)
+            for processes in (1, 2):
+                with self.subTest(processes=processes):
+                    env = dict(os.environ, PYTHON=str(python),
+                               NPROC_PER_NODE=str(processes), DATASET="mosmed")
+                    result = subprocess.run(
+                        ["bash", str(ROOT / "train_with_val_new.sh"),
+                         "--mosmed_prompt", "generic"],
+                        cwd=directory, env=env, capture_output=True, text=True, check=True)
+                    arguments = json.loads(result.stdout)
+                    self.assertEqual(arguments[:4], [
+                        "-m", "torch.distributed.run", f"--nproc_per_node={processes}",
+                        "train_with_val.py",
+                    ])
+                    self.assertEqual("--distributed" in arguments, processes > 1)
+                    self.assertEqual(arguments[-2:], ["--mosmed_prompt", "generic"])
+
+
 if __name__ == "__main__":
     unittest.main()
