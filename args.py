@@ -126,6 +126,8 @@ def get_parser():
     parser.add_argument('--refer_data_root', default=os.environ.get("REFER_DATA_ROOT", "/home/v-zuoleili/Data/coco"), help='REFER dataset root directory')
     parser.add_argument("--medical_data_root", default=os.environ.get("MEDICAL_DATA_ROOT", "/data2/lizuolei/data"),
                         help="Parent of QaTa-COV19/ and MosMedDataPlus/.")
+    parser.add_argument("--mosmed_prompt", choices=["original", "generic"], default="original",
+                        help="MosMedData+ only: use original descriptions or a fixed CT infection-segmentation prompt.")
     parser.add_argument('--dataset', default='all', help='refcoco, refcoco+, refcocog, a2d, ytvos, joint'
                                                              'refs+ytvos; qata, mosmed for medical referring segmentation')
 

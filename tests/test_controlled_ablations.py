@@ -89,7 +89,7 @@ class ControlledAblationTests(unittest.TestCase):
         self.assertTrue(args.val_amp)
         self.assertEqual(args.resume, "/tmp/checkpoint.pth")
 
-    def model(self, mode, output="text"):
+    def model(self, mode, output="text", dataset="all", mosmed_prompt="original"):
         qformer = qformer_class()
         sam = nn.Module()
         sam.sam_prompt_encoder = nn.Module()
@@ -102,7 +102,8 @@ class ControlledAblationTests(unittest.TestCase):
             "model/SAM2_RIS.py", ["FeatureResizer", "SAM2_RIS"],
             {"nn": nn, "torch": torch, "os": os, "load_blip2_qformer": lambda *args: qformer},
         )
-        args = self.parser.parse_args(["--ablation", mode, "--tmfm_output", output])
+        args = self.parser.parse_args(["--ablation", mode, "--tmfm_output", output,
+                                      "--dataset", dataset, "--mosmed_prompt", mosmed_prompt])
         return namespace["SAM2_RIS"](sam, args, device="cpu")
 
     def test_four_modes_freeze_qformer_but_train_projection_and_active_fusion(self):
@@ -182,6 +183,43 @@ class ControlledAblationTests(unittest.TestCase):
             torch.save(checkpoint, path)
             with self.assertRaisesRegex(ValueError, "configuration differs"):
                 namespace["load_resume_checkpoint"](path, model, state, state, state, "cpu", Mock())
+
+    def test_mosmed_prompt_is_checkpointed_and_legacy_checkpoints_default_to_original(self):
+        namespace = load_definitions(
+            "train_with_val.py", ["make_checkpoint", "check_checkpoint_config"], {"torch": torch})
+        model = self.model("full", dataset="mosmed", mosmed_prompt="generic")
+        state = Mock(state_dict=lambda: {})
+        checkpoint, _ = namespace["make_checkpoint"](model, state, state, state, 0, .5, 1.)
+        check = namespace["check_checkpoint_config"]
+        check(checkpoint, model, inference=True)
+        legacy = {"experiment_config": {
+            key: value for key, value in model.experiment_config.items() if key != "mosmed_prompt"
+        }}
+        original_model = SimpleNamespace(
+            experiment_config=dict(model.experiment_config, mosmed_prompt="original"))
+        for inference in (False, True):
+            check(legacy, original_model, inference=inference)
+            for saved, current in ((legacy, model), (checkpoint, original_model)):
+                with self.assertRaisesRegex(ValueError, "mosmed_prompt"):
+                    check(saved, current, inference=inference)
+        self.assertNotIn("mosmed_prompt", legacy["experiment_config"])
+
+    def test_standalone_medical_test_rejects_prompt_mismatch(self):
+        tree = ast.parse((ROOT / "test.py").read_text())
+        guard = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+                     and "mosmed_prompt" in ast.unparse(node.test))
+        for saved_mode, current_mode in ((None, "original"), (None, "generic"),
+                                         ("generic", "original"), ("generic", "generic")):
+            namespace = {
+                "args": SimpleNamespace(dataset="mosmed", mosmed_prompt=current_mode),
+                "saved_config": None if saved_mode is None else {"mosmed_prompt": saved_mode},
+            }
+            code = compile(ast.Module(body=[guard], type_ignores=[]), "test.py", "exec")
+            if (saved_mode or "original") == current_mode:
+                exec(code, namespace)
+            else:
+                with self.assertRaisesRegex(ValueError, "mosmed_prompt"):
+                    exec(code, namespace)
 
     def test_mixed_filter_removes_cross_dataset_overlap_and_updates_lengths(self):
         class ReferDataset(Dataset):

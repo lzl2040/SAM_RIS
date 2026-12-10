@@ -24,6 +24,23 @@ DATASET=qata ABLATION=full bash train_with_val_new.sh
 DATASET=mosmed ABLATION=full bash train_with_val_new.sh
 ```
 
+MosMedData+ 可选固定通用分割 prompt（默认仍为原始逐图描述）：
+
+```bash
+DATASET=mosmed BATCH_SIZE=4 TASK_NAME=mosmed_full_generic_prompt \
+    bash train_with_val_new.sh --mosmed_prompt generic
+```
+
+此模式统一使用 `Segment all pulmonary infection regions in this chest CT image.`，
+训练、验证、测试使用相同文本，不改写 XLSX/JSON、图像或 mask，也不根据 mask 生成
+任何位置或数量提示。仅影响 MosMedData+，QaTa 保持原始描述不变。
+`--mosmed_prompt original` 恢复原描述。新设置会存入 checkpoint；
+旧 checkpoint 未记录此字段时按 `original` 解释，禁止 original/generic 混用。
+请使用新的 TASK_NAME 从头训练，其他参数保持与对照实验一致。
+单独测试 generic 权重时同样传 `--mosmed_prompt generic`。
+这改变了输入文本条件，应作为额外对照实验报告，不能冒称沿用原论文的完整文本协议。
+固定 prompt 不会增加独立训练样本量，效果需要实测。
+
 数据目录为 `$MEDICAL_DATA_ROOT/QaTa-COV19/`、`MosMedDataPlus/`，
 各含 `dataset.zip`、`raw/`、`annotations/`、`anns/`。
 划分数量（train/val/test）：QaTa **5716/1429/2113**，

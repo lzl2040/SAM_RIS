@@ -668,6 +668,9 @@ def main():
             logger.info("=> loading checkpoint '{}'".format(args.resume))
             checkpoint = torch.load(args.resume, map_location="cpu")
             saved_config = checkpoint.get("experiment_config")
+            if (args.dataset == "mosmed"
+                    and (saved_config or {}).get("mosmed_prompt", "original") != args.mosmed_prompt):
+                raise ValueError("Checkpoint configuration mismatch: mosmed_prompt")
             if saved_config is not None:
                 for key in ("ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "image_size"):
                     if saved_config[key] != sam_ris_model.experiment_config[key]:

@@ -21,6 +21,11 @@ class MedicalReferDataset(Dataset):
         if not self.records:
             raise ValueError(f"Empty medical split: {manifest}")
         self.captions = [record["captions"] for record in self.records]
+        if args.dataset == "mosmed" and getattr(args, "mosmed_prompt", "original") == "generic":
+            self.captions = [
+                ["Segment all pulmonary infection regions in this chest CT image."]
+                for _ in self.records
+            ]
         self.image_transforms = image_transforms
         self.cnn_transform = cnn_transform
         self.blip_transform = BlipImageTrainProcessor(image_size=224)

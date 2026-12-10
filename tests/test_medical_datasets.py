@@ -156,7 +156,8 @@ class MedicalTests(unittest.TestCase):
             Image.fromarray(np.array([[0, 0, 255, 255]] * 4, dtype=np.uint8)).save(root / "mask.png")
             records = [{"image": "image.png", "mask": "mask.png", "captions": ["left opacity"]}]
             (root / "anns/train.json").write_text(json.dumps(records))
-            args = SimpleNamespace(medical_data_root=directory, dataset="qata", image_size=4)
+            args = SimpleNamespace(medical_data_root=directory, dataset="qata", image_size=4,
+                                   mosmed_prompt="generic")
             stub = SimpleNamespace(BlipImageTrainProcessor=lambda **kwargs: lambda image: torch.zeros(3, 224, 224))
             with patch.dict(sys.modules, {"data.dataset_refer_bert": stub}):
                 for evaluating in [False, True]:
@@ -172,6 +173,34 @@ class MedicalTests(unittest.TestCase):
                         self.assertEqual(item[6]["org_size"].tolist(), [4, 4])
                     else:
                         self.assertEqual(item[6], {})
+
+    def test_generic_mosmed_prompt_is_consistent_across_splits_without_editing_annotations(self):
+        def transform(image, mask):
+            return torch.zeros(3, 4, 4), torch.tensor(np.array(mask), dtype=torch.long)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "MosMedDataPlus"
+            (root / "anns").mkdir(parents=True)
+            Image.new("L", (4, 4), 123).save(root / "image.png")
+            Image.new("L", (4, 4), 255).save(root / "mask.png")
+            args = SimpleNamespace(medical_data_root=directory, dataset="mosmed", image_size=4)
+            stub = SimpleNamespace(BlipImageTrainProcessor=lambda **kwargs: lambda image: torch.zeros(3, 224, 224))
+            for split in ("train", "val", "test"):
+                original = f"Original {split} lesion location."
+                records = [{"image": "image.png", "mask": "mask.png", "captions": [original]}]
+                manifest = root / "anns" / f"{split}.json"
+                manifest.write_text(json.dumps(records))
+                for mode in ("original", "generic"):
+                    args.mosmed_prompt = mode
+                    for evaluating in (False, True):
+                        with patch.dict(sys.modules, {"data.dataset_refer_bert": stub}):
+                            dataset = dataset_module.MedicalReferDataset(
+                                args, split, transform, transform, eval_mode=evaluating)
+                        expected = (original if mode == "original" else
+                                    "Segment all pulmonary infection regions in this chest CT image.")
+                        self.assertEqual(dataset[0][3], expected)
+                        self.assertEqual(dataset.records[0]["captions"], [original])
+                        self.assertEqual(json.loads(manifest.read_text()), records)
 
 
 if __name__ == "__main__":

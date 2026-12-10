@@ -226,9 +226,13 @@ def check_checkpoint_config(checkpoint, model, inference=False):
     saved = checkpoint.get("experiment_config")
     if not isinstance(saved, dict):
         raise ValueError("Checkpoint configuration differs or is missing: experiment_config is unavailable.")
-    current = model.experiment_config
+    saved = saved.copy()
+    current = model.experiment_config.copy()
+    for config in (saved, current):
+        if config.get("dataset") == "mosmed" or config.get("val_dataset") == "mosmed":
+            config.setdefault("mosmed_prompt", "original")
     keys = ({"ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "dataset",
-             "splitBy", "image_size"} & current.keys()
+             "splitBy", "image_size", "mosmed_prompt"} & current.keys()
             if inference else saved.keys() | current.keys())
     if inference and current.get("dataset") in ("qata", "mosmed"):
         keys.discard("splitBy")
@@ -261,6 +265,7 @@ def test_best_medical_checkpoint(model, args, image_transforms, cnn_transform,
     result_path = Path(model_save_path) / "medical_test_results.json"
     result_path.write_text(json.dumps({
         "dataset": args.dataset, "split": "test", "samples": len(test_dataset),
+        **({"mosmed_prompt": args.mosmed_prompt} if args.dataset == "mosmed" else {}),
         "checkpoint": str(checkpoint_path), "epoch": checkpoint["epoch"], "metrics": metrics,
         "metric_units": "mIoU/oIoU/Dice: fractions; Precision: percentages",
     }, indent=2) + "\n")
@@ -462,6 +467,8 @@ def main():
 
     if local_rank == 0:
         print("Number of training samples: ", len(train_dataset))
+        if args.dataset == "mosmed":
+            logger.info("MosMedData+ text prompt mode: %s", args.mosmed_prompt)
         if val_loader is not None:
             print("Number of validation samples: ", len(val_loader.dataset))
     if args.distributed:
