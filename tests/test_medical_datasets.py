@@ -13,6 +13,7 @@ import numpy as np
 from openpyxl import Workbook
 from PIL import Image
 import torch
+from torch.utils.data import ConcatDataset
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +40,56 @@ def sheet(path, rows):
 
 
 class MedicalTests(unittest.TestCase):
+    def test_trainval_setting_combines_only_training_splits_without_editing_manifests(self):
+        def transform(image, mask):
+            return torch.zeros(3, 4, 4), torch.tensor(np.array(mask), dtype=torch.long)
+
+        tree = ast.parse((ROOT / "train_with_val.py").read_text())
+        definition = next(node for node in tree.body
+                          if isinstance(node, ast.FunctionDef) and node.name == "get_dataset")
+        namespace = {"ConcatDataset": ConcatDataset}
+        exec(compile(ast.Module(body=[definition], type_ignores=[]), "train_with_val.py", "exec"), namespace)
+        stub = SimpleNamespace(BlipImageTrainProcessor=lambda **kwargs: lambda image: torch.zeros(3, 224, 224))
+        with tempfile.TemporaryDirectory() as directory:
+            for name, folder in (("qata", "QaTa-COV19"), ("mosmed", "MosMedDataPlus")):
+                root = Path(directory) / folder
+                (root / "anns").mkdir(parents=True)
+                originals = {}
+                for split in ("train", "val", "test"):
+                    image = f"{split}.png"
+                    mask = f"{split}_mask.png"
+                    Image.new("L", (4, 4), 123).save(root / image)
+                    Image.new("L", (4, 4), 255).save(root / mask)
+                    records = [{"image": image, "mask": mask, "captions": [f"{split} lesion"]}]
+                    manifest = root / "anns" / f"{split}.json"
+                    manifest.write_text(json.dumps(records))
+                    originals[manifest] = manifest.read_bytes()
+                for setting in ("standard", "trainval_test"):
+                    for prompt in ("original", "generic"):
+                        with self.subTest(dataset=name, setting=setting, prompt=prompt):
+                            args = SimpleNamespace(
+                                dataset=name, medical_data_root=directory, image_size=4,
+                                medical_split_setting=setting, mosmed_prompt=prompt)
+                            with patch.dict(sys.modules, {
+                                "data.dataset_medical": dataset_module, "data.dataset_refer_bert": stub,
+                            }):
+                                train = namespace["get_dataset"]("train", transform, transform, args)
+                                test = namespace["get_dataset"](
+                                    "test", transform, transform, args, eval_mode=True)
+                            parts = train.datasets if isinstance(train, ConcatDataset) else [train]
+                            records = [record for part in parts for record in part.records]
+                            expected = ["train.png", "val.png"] if setting == "trainval_test" else ["train.png"]
+                            self.assertEqual([record["image"] for record in records], expected)
+                            self.assertEqual([record["image"] for record in test.records], ["test.png"])
+                            self.assertEqual(len(train), len(expected))
+                            for index, image in enumerate(expected):
+                                caption = ("Segment all pulmonary infection regions in this chest CT image."
+                                           if name == "mosmed" and prompt == "generic"
+                                           else f"{Path(image).stem} lesion")
+                                self.assertEqual(train[index][3], caption)
+                            for manifest, original in originals.items():
+                                self.assertEqual(manifest.read_bytes(), original)
+
     def test_test_model_reports_per_image_dice_only_for_medical_data(self):
         class Meter:
             def __init__(self):

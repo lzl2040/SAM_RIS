@@ -119,6 +119,7 @@ class SAM2_RIS(nn.Module):
         }
         if args.dataset in ("qata", "mosmed"):
             self.experiment_config["medical_data_root"] = args.medical_data_root
+            self.experiment_config["medical_split_setting"] = args.medical_split_setting
         if args.dataset == "mosmed" or args.val_dataset == "mosmed":
             self.experiment_config["mosmed_prompt"] = args.mosmed_prompt
         self.blip2_qformer = load_blip2_qformer(args.blip2_path, args.blip2_vit_model)

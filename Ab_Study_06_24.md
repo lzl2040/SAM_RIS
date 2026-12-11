@@ -71,6 +71,7 @@ MosMed **2183/273/273**。脚本拒绝缺失/歧义配对、尺寸不一致及�
 或 `--dataset mosmed` 时额外报告逐图平均 Dice（百分数），使用与 IoU 相同的
 原尺寸预测、`sigmoid > 0.5` 二值化，逐图计算 `2I / (I + U + 1e-5)` 后平均；
 预测和真值均为空时记 0。测试集需显式指定 `--split test`。
+默认 `--medical_split_setting standard` 下，
 `train_with_val.py` 对医学数据在每轮验证中同样报告 Dice；训练结束后，
 自动加载当前运行的 `ris_sam_model_best_oiou.pth`，仅在独立 `test` 集上评估一次，
 将结果写入日志及权重目录的 `medical_test_results.json`。仍仅按验证集 oIoU 选权重，
@@ -87,6 +88,33 @@ DATASET=qata ABLATION=full bash train_with_val_new.sh \
 学习率和训练轮数一致；仍校验消融配置、骨干、输入尺寸及数据集等推理必要设置。
 配置不匹配时会列出具体字段及权重/当前值。恢复训练则保持完整配置严格校验。
 不要直接将这些指标与采用不同预处理、划分或 Dice 定义的论文数字对比。
+
+### 额外设置：train+val 训练、test 用作验证
+
+仅针对 QaTa / MosMed，可显式指定 `--medical_split_setting trainval_test`。
+它只在运行时拼接原 `train.json` 与 `val.json`，不改动原标注；
+每轮验证改用原 `test.json`，仍按 oIoU 保存最佳权重。
+MosMed 训练量由 2183 增至 **2456**（约增加 12.5%），验证为原 test 的 **273** 张。
+不混合两个数据集，文本仍由 `--mosmed_prompt` 控制。
+
+```bash
+# PYTHON、LR、权重与数据路径等沿用当前环境；使用新任务名从头训练。
+DATASET=mosmed BATCH_SIZE=4 TASK_NAME=mosmed_full_original_trainval_test \
+    bash train_with_val_new.sh \
+    --medical_split_setting trainval_test --mosmed_prompt original
+```
+
+此设置**没有剩余的独立测试集**：test 参与了模型选择，不能把其结果作为未参与调参的
+独立测试成绩，也不能与标准划分结果混在同一设置下比较。更多数据不保证提升效果。
+日志明确标记 test-as-validation；训练结束重载最佳权重后，结果保存为
+`medical_validation_results.json`（不是 `medical_test_results.json`），记录划分设置、
+训练来源、验证划分、评估用途和 `independent_test: false`。
+默认标准设置的划分、选模和自动独立测试行为保持不变。
+
+划分设置会写入 checkpoint，并在恢复训练或评估时校验；旧 checkpoint 缺少该字段时
+按 `standard` 解释，禁止直接恢复为新设置。纯评估已完成的运行时也需保留
+`--medical_split_setting trainval_test`，包括 `--medical_test_only` 或 `test.py --split test`；
+此时仍只是重新评估选模用的验证集，不会产生独立测试结果。
 
 ## 小修受控消融（新实验，不替换下方历史结果）
 

@@ -53,6 +53,12 @@ def get_transform(args):
 def get_dataset(image_set, transform, cnn_transform, args, eval_mode=False):
     if args.dataset in ("qata", "mosmed"):
         from data.dataset_medical import MedicalReferDataset
+        if (image_set == "train" and not eval_mode
+                and getattr(args, "medical_split_setting", "standard") == "trainval_test"):
+            return ConcatDataset([
+                MedicalReferDataset(args, split, transform, cnn_transform, eval_mode=False)
+                for split in ("train", "val")
+            ])
         return MedicalReferDataset(args, image_set, transform, cnn_transform, eval_mode)
     from data.dataset_refer_bert import ReferDataset
     if args.dataset == "all" and not eval_mode:
@@ -124,7 +130,9 @@ def build_refcoco_val_loader(args, image_transforms, cnn_transform):
     args.dataset = args.val_dataset or (original_dataset if original_dataset != "all" else "refcoco")
     args.splitBy = args.val_split_by or (original_split_by if args.dataset == "refcocog" else "unc")
     try:
-        val_dataset = get_dataset("val",
+        split = ("test" if original_dataset in ("qata", "mosmed")
+                 and getattr(args, "medical_split_setting", "standard") == "trainval_test" else "val")
+        val_dataset = get_dataset(split,
                                   transform=image_transforms,
                                   cnn_transform=cnn_transform,
                                   args=args,
@@ -229,10 +237,12 @@ def check_checkpoint_config(checkpoint, model, inference=False):
     saved = saved.copy()
     current = model.experiment_config.copy()
     for config in (saved, current):
+        if config.get("dataset") in ("qata", "mosmed"):
+            config.setdefault("medical_split_setting", "standard")
         if config.get("dataset") == "mosmed" or config.get("val_dataset") == "mosmed":
             config.setdefault("mosmed_prompt", "original")
     keys = ({"ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "dataset",
-             "splitBy", "image_size", "mosmed_prompt"} & current.keys()
+             "splitBy", "image_size", "mosmed_prompt", "medical_split_setting"} & current.keys()
             if inference else saved.keys() | current.keys())
     if inference and current.get("dataset") in ("qata", "mosmed"):
         keys.discard("splitBy")
@@ -247,6 +257,8 @@ def check_checkpoint_config(checkpoint, model, inference=False):
 
 def test_best_medical_checkpoint(model, args, image_transforms, cnn_transform,
                                  device, logger, model_save_path):
+    setting = getattr(args, "medical_split_setting", "standard")
+    test_as_validation = setting == "trainval_test"
     checkpoint_path = Path(model_save_path) / "ris_sam_model_best_oiou.pth"
     if not checkpoint_path.is_file():
         raise FileNotFoundError(f"No validation-best checkpoint for medical testing: {checkpoint_path}")
@@ -257,19 +269,27 @@ def test_best_medical_checkpoint(model, args, image_transforms, cnn_transform,
                                args=args, eval_mode=True)
     test_loader = DataLoader(test_dataset, batch_size=1, shuffle=False,
                              num_workers=args.workers, pin_memory=True)
-    logger.info(f"Testing {args.dataset} test split using validation-best checkpoint "
+    role = "model-selection validation (not an independent test)" if test_as_validation else "independent test"
+    logger.info(f"Evaluating {args.dataset} test split as {role} using validation-best checkpoint "
                 f"{checkpoint_path}, epoch {checkpoint['epoch']}, samples {len(test_dataset)}")
     metrics = validate_refcoco(
         model, test_loader, device, logger, checkpoint["epoch"] - 1, args.val_print_interval,
-        batch_size=args.val_batch_size, amp=args.val_amp, report_dice=True, split_name="Test")
-    result_path = Path(model_save_path) / "medical_test_results.json"
+        batch_size=args.val_batch_size, amp=args.val_amp, report_dice=True,
+        split_name="Val (test split; non-independent)" if test_as_validation else "Test")
+    result_path = Path(model_save_path) / (
+        "medical_validation_results.json" if test_as_validation else "medical_test_results.json")
     result_path.write_text(json.dumps({
         "dataset": args.dataset, "split": "test", "samples": len(test_dataset),
+        "medical_split_setting": setting,
+        "train_splits": ["train", "val"] if test_as_validation else ["train"],
+        "validation_split": "test" if test_as_validation else "val",
+        "evaluation_role": "model_selection_validation" if test_as_validation else "independent_test",
+        "independent_test": not test_as_validation,
         **({"mosmed_prompt": args.mosmed_prompt} if args.dataset == "mosmed" else {}),
         "checkpoint": str(checkpoint_path), "epoch": checkpoint["epoch"], "metrics": metrics,
         "metric_units": "mIoU/oIoU/Dice: fractions; Precision: percentages",
     }, indent=2) + "\n")
-    logger.info(f"Test results saved to {result_path}")
+    logger.info(f"{role.capitalize()} results saved to {result_path}")
     return metrics
 
 
@@ -375,12 +395,23 @@ def make_checkpoint(model, optimizer, lr_scheduler, scaler, epoch, best_oIoU, be
 def main():
     parser = get_parser()
     args = parser.parse_args()
+    if args.medical_split_setting == "trainval_test":
+        if args.dataset not in ("qata", "mosmed"):
+            parser.error("--medical_split_setting trainval_test requires --dataset qata or mosmed.")
+        if args.val_dataset not in (None, args.dataset):
+            parser.error("trainval_test requires validation on the same medical dataset.")
+        if args.val_interval <= 0 and not args.medical_test_only:
+            parser.error("trainval_test requires --val_interval > 0 to validate on the test split.")
     sam2_checkpoint = config2model_path[args.model_cfg]
     os.makedirs(args.log_path, exist_ok=True)
     args.log_path = os.path.join(args.log_path, f"{args.task_name}.txt")
 
     # ---------------- start writing logs ----------------------#
     logger = get_logger(args.log_path)
+    if args.medical_split_setting == "trainval_test":
+        logger.warning(
+            "NON-STANDARD MEDICAL SETTING trainval_test: training uses train+val; "
+            "test is used for model selection. No independent test set remains.")
     for arg in vars(args):
         logger.info(f'{arg}: {getattr(args, arg)}')
     # ---------------- end writing logs ----------------------#
@@ -564,7 +595,9 @@ def main():
                 val_metrics = validate_refcoco(model_without_ddp, val_loader, device, logger, epoch,
                                                args.val_print_interval,
                                                batch_size=args.val_batch_size, amp=args.val_amp,
-                                               report_dice=(args.val_dataset or args.dataset) in ("qata", "mosmed"))
+                                               report_dice=(args.val_dataset or args.dataset) in ("qata", "mosmed"),
+                                               split_name=("Val (test split; non-independent)"
+                                                           if args.medical_split_setting == "trainval_test" else "Val"))
                 val_oIoU = val_metrics["oIoU"]
                 logger.info(f"Validation at epoch {epoch + 1}: mIoU={val_metrics['mIoU'] * 100:.4f}, oIoU={val_oIoU * 100:.4f}")
                 if val_oIoU > best_oIoU:
@@ -607,7 +640,7 @@ def main():
             distributed.barrier()
     if local_rank == 0:
         if args.medical_test_only:
-            logger.info("Training skipped; testing the existing validation-best medical checkpoint.")
+            logger.info("Training skipped; evaluating the existing validation-best medical checkpoint.")
         elif best_val_metrics is not None:
             logger.info(
                 f"Training completed. Best validation epoch: {best_val_epoch}, "

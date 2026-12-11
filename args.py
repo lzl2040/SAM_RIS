@@ -128,6 +128,9 @@ def get_parser():
                         help="Parent of QaTa-COV19/ and MosMedDataPlus/.")
     parser.add_argument("--mosmed_prompt", choices=["original", "generic"], default="original",
                         help="MosMedData+ only: use original descriptions or a fixed CT infection-segmentation prompt.")
+    parser.add_argument("--medical_split_setting", choices=["standard", "trainval_test"], default="standard",
+                        help="Medical data only: standard splits, or train+val training with test used for "
+                             "model-selection validation (no independent test set).")
     parser.add_argument('--dataset', default='all', help='refcoco, refcoco+, refcocog, a2d, ytvos, joint'
                                                              'refs+ytvos; qata, mosmed for medical referring segmentation')
 

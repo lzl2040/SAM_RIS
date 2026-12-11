@@ -89,7 +89,8 @@ class ControlledAblationTests(unittest.TestCase):
         self.assertTrue(args.val_amp)
         self.assertEqual(args.resume, "/tmp/checkpoint.pth")
 
-    def model(self, mode, output="text", dataset="all", mosmed_prompt="original"):
+    def model(self, mode, output="text", dataset="all", mosmed_prompt="original",
+              medical_split_setting="standard"):
         qformer = qformer_class()
         sam = nn.Module()
         sam.sam_prompt_encoder = nn.Module()
@@ -103,8 +104,87 @@ class ControlledAblationTests(unittest.TestCase):
             {"nn": nn, "torch": torch, "os": os, "load_blip2_qformer": lambda *args: qformer},
         )
         args = self.parser.parse_args(["--ablation", mode, "--tmfm_output", output,
-                                      "--dataset", dataset, "--mosmed_prompt", mosmed_prompt])
+                                      "--dataset", dataset, "--mosmed_prompt", mosmed_prompt,
+                                      "--medical_split_setting", medical_split_setting])
         return namespace["SAM2_RIS"](sam, args, device="cpu")
+
+    def test_medical_split_setting_is_checkpointed_and_legacy_means_standard(self):
+        namespace = load_definitions(
+            "train_with_val.py", ["make_checkpoint", "check_checkpoint_config"], {"torch": torch})
+        check = namespace["check_checkpoint_config"]
+        for dataset in ("qata", "mosmed"):
+            model = self.model("full", dataset=dataset, medical_split_setting="trainval_test")
+            state = Mock(state_dict=lambda: {})
+            checkpoint, _ = namespace["make_checkpoint"](model, state, state, state, 0, .5, 1.)
+            self.assertEqual(checkpoint["experiment_config"]["medical_split_setting"], "trainval_test")
+            standard = SimpleNamespace(
+                experiment_config=dict(model.experiment_config, medical_split_setting="standard"))
+            legacy = {"experiment_config": {
+                key: value for key, value in standard.experiment_config.items()
+                if key != "medical_split_setting"
+            }}
+            for inference in (False, True):
+                check(checkpoint, model, inference=inference)
+                check(legacy, standard, inference=inference)
+                for saved, current in ((legacy, model), (checkpoint, standard)):
+                    with self.assertRaisesRegex(ValueError, "medical_split_setting"):
+                        check(saved, current, inference=inference)
+            self.assertNotIn("medical_split_setting", legacy["experiment_config"])
+
+    def test_standalone_medical_evaluation_checks_split_setting_and_labels_nonindependent_results(self):
+        tree = ast.parse((ROOT / "test.py").read_text())
+        guard = next(node for node in ast.walk(tree) if isinstance(node, ast.If)
+                     and "saved_setting =" in ast.unparse(node)
+                     and ast.unparse(node.test) == "args.dataset in ('qata', 'mosmed')")
+        for saved_setting in (None, "standard", "trainval_test"):
+            for current in ("standard", "trainval_test"):
+                namespace = {
+                    "args": SimpleNamespace(dataset="mosmed", medical_split_setting=current),
+                    "saved_config": (None if saved_setting is None
+                                     else {"medical_split_setting": saved_setting}),
+                    "logger": Mock(),
+                }
+                code = compile(ast.Module(body=[guard], type_ignores=[]), "test.py", "exec")
+                if (saved_setting or "standard") != current:
+                    with self.assertRaisesRegex(ValueError, "medical_split_setting"):
+                        exec(code, namespace)
+                else:
+                    exec(code, namespace)
+                    self.assertEqual(namespace["logger"].warning.called, current == "trainval_test")
+
+    def test_trainval_validation_loads_test_and_rejects_incompatible_training_options(self):
+        namespace = load_definitions(
+            "train_with_val.py", ["build_refcoco_val_loader"],
+            {"get_dataset": Mock(return_value=[]), "torch": torch,
+             "DataLoader": lambda dataset, **kwargs: dataset},
+        )
+        for name in ("qata", "mosmed"):
+            for setting, split in (("standard", "val"), ("trainval_test", "test")):
+                args = self.parser.parse_args(["--dataset", name, "--medical_split_setting", setting])
+                namespace["build_refcoco_val_loader"](args, None, None)
+                self.assertEqual(namespace["get_dataset"].call_args.args, (split,))
+                self.assertTrue(namespace["get_dataset"].call_args.kwargs["eval_mode"])
+                self.assertEqual(args.dataset, name)
+        tree = ast.parse((ROOT / "train_with_val.py").read_text())
+        main = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "main")
+        guard = next(node for node in main.body if isinstance(node, ast.If)
+                     and ast.unparse(node.test) == "args.medical_split_setting == 'trainval_test'")
+        for options, valid in (
+            (["--dataset", "mosmed"], True),
+            (["--dataset", "qata", "--val_dataset", "qata"], True),
+            (["--dataset", "mosmed", "--val_interval", "0", "--medical_test_only"], True),
+            (["--dataset", "all"], False),
+            (["--dataset", "mosmed", "--val_dataset", "qata"], False),
+            (["--dataset", "mosmed", "--val_interval", "0"], False),
+        ):
+            args = self.parser.parse_args(["--medical_split_setting", "trainval_test", *options])
+            parser = SimpleNamespace(error=Mock(side_effect=ValueError("Invalid setting")))
+            code = compile(ast.Module(body=[guard], type_ignores=[]), "train_with_val.py", "exec")
+            if valid:
+                exec(code, {"args": args, "parser": parser})
+            else:
+                with self.assertRaisesRegex(ValueError, "Invalid setting"):
+                    exec(code, {"args": args, "parser": parser})
 
     def test_four_modes_freeze_qformer_but_train_projection_and_active_fusion(self):
         for mode, mma, tmfm in [
@@ -386,6 +466,8 @@ class ControlledAblationTests(unittest.TestCase):
             self.assertEqual(evaluate.call_args.kwargs["split_name"], "Test")
             saved = json.loads((Path(directory) / "medical_test_results.json").read_text())
             self.assertEqual(saved["metrics"], result)
+            self.assertTrue(saved["independent_test"])
+            self.assertEqual(saved["train_splits"], ["train"])
             self.assertEqual(saved["epoch"], 10)
             self.assertEqual(saved["split"], "test")
             with self.assertRaisesRegex(ValueError, "batch_size.*checkpoint=12, current=36"):
@@ -401,6 +483,34 @@ class ControlledAblationTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 namespace["test_best_medical_checkpoint"](
                     model, args, None, None, "cpu", Mock(), directory)
+
+    def test_test_as_validation_results_are_not_saved_as_independent_test(self):
+        evaluate = Mock(return_value={"mIoU": .4, "oIoU": .6, "Dice": .5})
+        namespace = load_definitions(
+            "train_with_val.py", ["test_best_medical_checkpoint", "check_checkpoint_config"],
+            {"torch": torch, "Path": Path, "json": json, "get_dataset": Mock(return_value=[1, 2]),
+             "DataLoader": lambda dataset, **kwargs: dataset, "validate_refcoco": evaluate})
+        model = nn.Linear(1, 1)
+        model.experiment_config = {
+            "dataset": "mosmed", "medical_split_setting": "trainval_test", "mosmed_prompt": "original"}
+        args = SimpleNamespace(
+            dataset="mosmed", medical_split_setting="trainval_test", mosmed_prompt="original",
+            workers=0, val_print_interval=0, val_batch_size=4, val_amp=False)
+        with tempfile.TemporaryDirectory() as directory:
+            torch.save({
+                "model": model.state_dict(), "epoch": 3, "experiment_config": model.experiment_config,
+            }, Path(directory) / "ris_sam_model_best_oiou.pth")
+            result = namespace["test_best_medical_checkpoint"](
+                model, args, None, None, "cpu", Mock(), directory)
+            saved = json.loads((Path(directory) / "medical_validation_results.json").read_text())
+            self.assertFalse((Path(directory) / "medical_test_results.json").exists())
+            self.assertFalse(saved["independent_test"])
+            self.assertEqual(saved["evaluation_role"], "model_selection_validation")
+            self.assertEqual(saved["medical_split_setting"], "trainval_test")
+            self.assertEqual(saved["train_splits"], ["train", "val"])
+            self.assertEqual(saved["validation_split"], "test")
+            self.assertEqual(saved["metrics"], result)
+            self.assertIn("non-independent", evaluate.call_args.kwargs["split_name"])
 
     def test_medical_inference_ignores_unused_split_by_but_training_remains_strict(self):
         namespace = load_definitions(

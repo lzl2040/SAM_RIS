@@ -671,6 +671,14 @@ def main():
             if (args.dataset == "mosmed"
                     and (saved_config or {}).get("mosmed_prompt", "original") != args.mosmed_prompt):
                 raise ValueError("Checkpoint configuration mismatch: mosmed_prompt")
+            if args.dataset in ("qata", "mosmed"):
+                saved_setting = (saved_config or {}).get("medical_split_setting", "standard")
+                if saved_setting != args.medical_split_setting:
+                    raise ValueError("Checkpoint configuration mismatch: medical_split_setting")
+                if saved_setting == "trainval_test":
+                    logger.warning(
+                        "NON-STANDARD MEDICAL SETTING trainval_test: checkpoint trained on train+val "
+                        "with test used for model selection. These are not independent test results.")
             if saved_config is not None:
                 for key in ("ablation", "tmfm_output", "model_cfg", "blip2_vit_model", "image_size"):
                     if saved_config[key] != sam_ris_model.experiment_config[key]:
